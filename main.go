@@ -1,8 +1,8 @@
 package main
 
 import (
+	"embed"
 	"log"
-	"os"
 
 	"anesidora-go/src/api"
 	"anesidora-go/src/app"
@@ -11,6 +11,9 @@ import (
 	"github.com/RyannKim327/constellation"
 	"github.com/joho/godotenv"
 )
+
+//go:embed all:static
+var StaticFS embed.FS
 
 func main() {
 	if err := godotenv.Load(); err != nil {
@@ -30,11 +33,11 @@ func main() {
 		constellation.AddEndpoint(endpoint)
 	}
 
-	css, err := os.ReadFile("static/styles.css")
+	css, err := StaticFS.ReadFile("static/styles.css")
 	if err != nil {
 		log.Fatalf("read stylesheet: %v", err)
 	}
-	logo, err := os.ReadFile("static/logo.svg")
+	logo, err := StaticFS.ReadFile("static/logo.svg")
 	if err != nil {
 		log.Fatalf("read logo: %v", err)
 	}
