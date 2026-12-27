@@ -9,9 +9,13 @@
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](LICENSE)
 [![wakatime](https://wakatime.com/badge/github/worksinshadow/anesidora.svg)](https://wakatime.com/badge/github/worksinshadow/anesidora)
 
-Anesidora is a secure, premium file-sharing and file hosting web application built with **Laravel**. Inspired by **Anesidora** (meaning "giver of gifts" in Greek mythology), this platform allows users to share files as "gifts" with secure links, passwords, and custom metadata.
+Anesidora is a secure, gift-inspired file-sharing and file-hosting application built with Go and the Constellation Framework.
 
----
+Inspired by Anesidora, the Greek giver of gifts, the platform reimagines file sharing as a more personal experience. Instead of simply transferring files, users can present their files as digital gifts through personalized details and shareable links.
+
+Anesidora combines a minimal, thoughtful interface with practical file management features, including secure sharing, password protection, configurable expiration, and Telegram-powered file storage.
+
+Its goal is simple: make sharing files feel less like transferring data and more like giving something meaningful.---
 
 ## 👨‍💻 Developer Information
 
@@ -21,12 +25,15 @@ Anesidora is a secure, premium file-sharing and file hosting web application bui
 
 ## 💡 Project Context & Idea
 
-The primary mission of **Anesidora** is to make sharing files a premium, secure, and interactive experience:
+The primary mission of **Anesidora** is to transform file sharing into a premium, secure, and personalized experience.
 
-1. **Gift-Giving Paradigm:** Sharing a file is treated as sending a gift. Each shared asset can include a title, detailed description, and custom security settings.
-2. **User Profiles:** Personalized dashboard for users to manage their shared "gifts," view detailed statistics, and track downloads.
-3. **Robust Security:** Support for password-protecting downloads, setting strict link expiration limits, managing visibility via public/private URLs, and **request throttling** to prevent automated abuse.
-4. **Optimized Delivery:** Built with Laravel's Blade engine for high-performance server-side rendering and seamless user interaction.
+1. **Gift-Giving Paradigm:** Every shared file is treated as a digital gift. Users can personalize each gift with a title, description, and custom access settings, making file sharing feel more intentional and meaningful.
+
+2. **User Profiles:** Personalized dashboards allow users to manage their shared gifts, monitor activity, view file statistics, and track downloads.
+
+3. **Robust Security:** Anesidora provides features such as password-protected downloads, configurable link expiration, public and private sharing options, and **request throttling** to help prevent automated abuse.
+
+4. **Optimized Delivery:** Built with **Go** and the **Constellation Framework**, Anesidora aims to provide efficient server-side processing, responsive interactions, and reliable file delivery through a lightweight application architecture.
 
 ---
 
@@ -103,10 +110,12 @@ By combining a thoughtful visual identity, accessible interactions, and privacy-
 
 ### 🛠️ Tech Stack & Versions
 
-- **Tech Stack:** Constellation
-- **Styling:** Tailwind CSS `^4.3.0`
+- **Language:** Go 1.27.0
+- **Framework:** Constellation v1.5.1
+- **Styling:** Tailwind CSS 4.3 (verify installed version)
 - **Database:** PostgreSQL
-- **Storage:** Telegram Bot API (Encrypted cloud storage)
+- **File Storage:** Telegram Bot API
+- **Configuration:** Environment variables using .env
 
 ---
 
