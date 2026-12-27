@@ -3,7 +3,7 @@
 </div>
 
 [![Go](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev)
-[![Constellation](https://img.shields.io/badge/Framework-Constellation-orange?style=flat-square)](https://constellation-framework.vercel.app/)
+[![Constellation](https://img.shields.io/badge/Constellation-v1.5.1-orange?style=flat-square)](https://constellation-framework.vercel.app/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.3-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
 [![Vercel](https://img.shields.io/badge/Deployed_on-Vercel-black?style=flat-square&logo=vercel)](https://vercel.com/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](LICENSE)
@@ -15,7 +15,9 @@ Inspired by Anesidora, the Greek giver of gifts, the platform reimagines file sh
 
 Anesidora combines a minimal, thoughtful interface with practical file management features, including secure sharing, password protection, configurable expiration, and Telegram-powered file storage.
 
-Its goal is simple: make sharing files feel less like transferring data and more like giving something meaningful.---
+Its goal is simple: make sharing files feel less like transferring data and more like giving something meaningful.
+
+---
 
 ## 👨‍💻 Developer Information
 
