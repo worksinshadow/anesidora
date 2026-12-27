@@ -46,7 +46,7 @@ func main() {
 		log.Println("Warning: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set; uploads will be disabled")
 	}
 
-	constellation.SetStaticDir("static")
+	constellation.SetStaticDir("static/")
 
 	constellation.StartServer(css, logo)
 }
