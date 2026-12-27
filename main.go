@@ -16,6 +16,8 @@ import (
 var StaticFS embed.FS
 
 func main() {
+	constellation.SetStaticDir("public")
+
 	if err := godotenv.Load(); err != nil {
 		log.Println("No .env file found; using system environment variables")
 	}
@@ -45,8 +47,6 @@ func main() {
 	if !application.TG.Ready() {
 		log.Println("Warning: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set; uploads will be disabled")
 	}
-
-	constellation.SetStaticDir("static/")
 
 	constellation.StartServer(css, logo)
 }
