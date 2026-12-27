@@ -37,7 +37,7 @@ func page(a *app.App, r *constellation.Request, title, body string) string {
   <main class="site-main">%s</main>
   %s
 </div>
-<script src="/static/app.js" defer></script>`, header(r, user, signedIn), body, footer(a))
+<script src="/app.js" defer></script>`, header(r, user, signedIn), body, footer(a))
 }
 
 func header(r *constellation.Request, user store.User, signedIn bool) string {
@@ -62,7 +62,7 @@ func header(r *constellation.Request, user store.User, signedIn bool) string {
 	return fmt.Sprintf(`<header class="site-header">
     <div class="header-inner">
       <a class="brand" href="/">
-        <img src="/static/logo.svg" alt="" class="brand-seal" width="36" height="36">
+        <img src="/logo.svg" alt="" class="brand-seal" width="36" height="36">
         <span class="brand-text"><strong>Anesidora</strong><small>the gift vault</small></span>
       </a>
       <nav class="main-nav" aria-label="Primary">
