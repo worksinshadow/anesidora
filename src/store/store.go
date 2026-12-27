@@ -1,0 +1,297 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/RyannKim327/constellation"
+	"github.com/RyannKim327/constellation/db"
+	"github.com/RyannKim327/constellation/schema"
+)
+
+var (
+	ErrNotFound        = errors.New("not found")
+	ErrExpired         = errors.New("this gift has expired")
+	ErrInvalidPassword = errors.New("invalid password")
+	ErrUnauthorized    = errors.New("unauthorized")
+)
+
+// User is a registered account that can own gifts and maintain a profile.
+type User struct {
+	ID           int64     `constellation:"pk,auto"`
+	Username     string    `constellation:"varchar(60),unique,not null"`
+	DisplayName  string    `constellation:"varchar(120),not null"`
+	PasswordHash string    `constellation:"text,not null"`
+	CreatedAt    time.Time `constellation:"default:CURRENT_TIMESTAMP"`
+}
+
+func (User) TableName() string { return "anesidora_users" }
+
+// File is a "gift": metadata in the database, bytes in the Telegram vault.
+type File struct {
+	ID           int64      `constellation:"pk,auto"`
+	UserID       *int64     `constellation:"null,index"`
+	UploaderName string     `constellation:"varchar(120),not null"`
+	Name         string     `constellation:"varchar(255),not null"`
+	OriginalName string     `constellation:"varchar(255),not null"`
+	Description  string     `constellation:"text"`
+	TelegramID   string     `constellation:"text,not null"`
+	PublicURL    string     `constellation:"varchar(32),unique,not null,index"`
+	PasswordHash *string    `constellation:"text,null"`
+	ExpiresAt    *time.Time `constellation:"null"`
+	SizeBytes    int64      `constellation:"default:0"`
+	MimeType     string     `constellation:"varchar(120)"`
+	Downloads    int64      `constellation:"default:0"`
+	CreatedAt    time.Time  `constellation:"default:CURRENT_TIMESTAMP"`
+}
+
+func (File) TableName() string { return "anesidora_files" }
+
+// Session keeps authenticated browser sessions server-side.
+type Session struct {
+	Token     string    `constellation:"varchar(64),pk,not null"`
+	UserID    int64     `constellation:"not null,index"`
+	ExpiresAt time.Time `constellation:"not null"`
+	CreatedAt time.Time `constellation:"default:CURRENT_TIMESTAMP"`
+}
+
+func (Session) TableName() string { return "anesidora_sessions" }
+
+// PublicFile is the safe, JSON-friendly projection of a gift.
+type PublicFile struct {
+	ID           int64      `json:"id"`
+	File         string     `json:"file"`
+	OriginalName string     `json:"original_name"`
+	Description  string     `json:"description"`
+	PublicURL    string     `json:"public_url"`
+	Uploader     string     `json:"uploader"`
+	UserID       *int64     `json:"user_id"`
+	Secured      bool       `json:"secured"`
+	Expiration   *time.Time `json:"expiration"`
+	Downloads    int64      `json:"downloads"`
+	SizeBytes    int64      `json:"size_bytes"`
+	MimeType     string     `json:"mime_type"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+// UserInfo is the safe, JSON-friendly projection of an account.
+type UserInfo struct {
+	ID          int64     `json:"id"`
+	Username    string    `json:"username"`
+	DisplayName string    `json:"name"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+func (u User) Info() UserInfo {
+	return UserInfo{
+		ID:          u.ID,
+		Username:    u.Username,
+		DisplayName: u.DisplayName,
+		CreatedAt:   u.CreatedAt,
+	}
+}
+
+func (f File) Expired() bool {
+	return f.ExpiresAt != nil && !f.ExpiresAt.After(time.Now())
+}
+
+func (f File) Public() PublicFile {
+	return PublicFile{
+		ID:           f.ID,
+		File:         f.Name,
+		OriginalName: f.OriginalName,
+		Description:  f.Description,
+		PublicURL:    f.PublicURL,
+		Uploader:     f.UploaderName,
+		UserID:       f.UserID,
+		Secured:      f.PasswordHash != nil && *f.PasswordHash != "",
+		Expiration:   f.ExpiresAt,
+		Downloads:    f.Downloads,
+		SizeBytes:    f.SizeBytes,
+		MimeType:     f.MimeType,
+		CreatedAt:    f.CreatedAt,
+	}
+}
+
+// Store wraps the database connection and provides domain operations.
+type Store struct {
+	*db.DB
+}
+
+// Open connects to the configured database and ensures the Anesidora tables exist.
+// SetDatabase is also called so `constellation migrate` targets the same database.
+func Open(dsn string) (*Store, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, errors.New("database is not configured: set PGS_URL")
+	}
+	constellation.SetDatabase(dsn)
+	conn, err := db.Open()
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	s := &Store{DB: conn}
+	if err := s.ensureSchema(); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("ensure schema: %w", err)
+	}
+	return s, nil
+}
+
+func (s *Store) ensureSchema() error {
+	for _, model := range []any{User{}, File{}, Session{}} {
+		parsed, err := schema.ParseStruct(model)
+		if err != nil {
+			return err
+		}
+		statements, err := schema.CreateStatements(parsed, s.Dialect)
+		if err != nil {
+			return err
+		}
+		for _, stmt := range statements {
+			if _, err := s.Exec(stmt); err != nil {
+				return fmt.Errorf("%s: %w", parsed.Table, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) CreateUser(username, displayName, passwordHash string) (User, error) {
+	user := User{
+		Username:     username,
+		DisplayName:  displayName,
+		PasswordHash: passwordHash,
+	}
+	err := db.Insert(s.DB, &user)
+	return user, err
+}
+
+func (s *Store) UserByUsername(username string) (User, error) {
+	return db.Select[User](s.DB).Where("username = ?", username).First()
+}
+
+func (s *Store) UserByID(id int64) (User, error) {
+	return db.Select[User](s.DB).Where("id = ?", id).First()
+}
+
+func (s *Store) CreateSession(token string, userID int64, expiresAt time.Time) error {
+	return db.Insert(s.DB, &Session{
+		Token:     token,
+		UserID:    userID,
+		ExpiresAt: expiresAt,
+	})
+}
+
+func (s *Store) SessionUser(token string) (User, error) {
+	if token == "" {
+		return User{}, ErrUnauthorized
+	}
+	session, err := db.Select[Session](s.DB).Where("token = ?", token).First()
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return User{}, ErrUnauthorized
+		}
+		return User{}, err
+	}
+	if session.ExpiresAt.Before(time.Now()) {
+		_ = s.DeleteSession(token)
+		return User{}, ErrUnauthorized
+	}
+	return s.UserByID(session.UserID)
+}
+
+func (s *Store) DeleteSession(token string) error {
+	if token == "" {
+		return nil
+	}
+	_, err := db.Delete[Session](s.DB).Where("token = ?", token).Exec()
+	return err
+}
+
+func (s *Store) CreateFile(f File) (File, error) {
+	err := db.Insert(s.DB, &f)
+	return f, err
+}
+
+func (s *Store) FileByPublicURL(publicURL string) (File, error) {
+	f, err := db.Select[File](s.DB).Where("public_url = ?", publicURL).First()
+	if errors.Is(err, sql.ErrNoRows) {
+		return File{}, ErrNotFound
+	}
+	return f, err
+}
+
+func (s *Store) FileByID(id int64) (File, error) {
+	f, err := db.Select[File](s.DB).Where("id = ?", id).First()
+	if errors.Is(err, sql.ErrNoRows) {
+		return File{}, ErrNotFound
+	}
+	return f, err
+}
+
+// visibleClause restricts queries to public, unexpired gifts.
+const visibleClause = "password_hash IS NULL AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)"
+
+func (s *Store) PublicFiles(limit int, order string) ([]File, error) {
+	if order != "downloads" {
+		order = "created_at"
+	}
+	return db.Select[File](s.DB).
+		Where(visibleClause).
+		OrderBy(order + " DESC, id DESC").
+		Limit(limit).
+		All()
+}
+
+func (s *Store) SearchFiles(query string, limit int) ([]File, error) {
+	pattern := "%" + escapeLike(query) + "%"
+	operator := "LIKE"
+	if s.Dialect == schema.Postgres {
+		operator = "ILIKE"
+	}
+	clause := fmt.Sprintf("%s AND (name %s ? ESCAPE '\\' OR description %s ? ESCAPE '\\' OR original_name %s ? ESCAPE '\\')",
+		visibleClause, operator, operator, operator)
+	return db.Select[File](s.DB).
+		Where(clause, pattern, pattern, pattern).
+		OrderBy("downloads DESC, created_at DESC").
+		Limit(limit).
+		All()
+}
+
+func escapeLike(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, `%`, `\%`)
+	value = strings.ReplaceAll(value, `_`, `\_`)
+	return value
+}
+
+func (s *Store) FilesByUser(userID int64, includeProtected bool) ([]File, error) {
+	q := db.Select[File](s.DB).Where("user_id = ?", userID).OrderBy("created_at DESC, id DESC")
+	if !includeProtected {
+		q = q.Where("(password_hash IS NULL OR password_hash = '') AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)")
+	}
+	return q.All()
+}
+
+func (s *Store) IncrementDownload(id int64) error {
+	_, err := s.Exec("UPDATE anesidora_files SET downloads = downloads + 1 WHERE id = ?", id)
+	return err
+}
+
+func (s *Store) DeleteFile(id, userID int64) error {
+	result, err := s.Exec("DELETE FROM anesidora_files WHERE id = ? AND user_id = ?", id, userID)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

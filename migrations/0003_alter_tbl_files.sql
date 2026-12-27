@@ -1,0 +1,3 @@
+ALTER TABLE tbl_files
+ADD COLUMN name VARCHAR,
+ADD COLUMN description VARCHAR;

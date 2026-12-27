@@ -1,0 +1,506 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"anesidora-go/src/app"
+	"anesidora-go/src/auth"
+	"anesidora-go/src/store"
+
+	"github.com/RyannKim327/constellation"
+)
+
+var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9_]{3,32}$`)
+
+func apiHealth(a *app.App) constellation.HandlerApi {
+	return func(r *constellation.Request, w constellation.Response) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"name":     "Anesidora",
+			"storage":  map[string]bool{"telegram": a.TG.Ready()},
+			"database": string(a.DB.Dialect),
+		})
+	}
+}
+
+func apiTopFiles(a *app.App) constellation.HandlerApi {
+	return func(r *constellation.Request, w constellation.Response) {
+		files, err := a.DB.PublicFiles(8, "downloads")
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, decorate(a, files))
+	}
+}
+
+func apiPublicFiles(a *app.App) constellation.HandlerApi {
+	return func(r *constellation.Request, w constellation.Response) {
+		files, err := a.DB.PublicFiles(24, "created_at")
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, decorate(a, files))
+	}
+}
+
+func apiSearchFiles(a *app.App) constellation.HandlerApi {
+	return func(r *constellation.Request, w constellation.Response) {
+		query := strings.TrimSpace(pathValue(r, "query"))
+		if query == "" {
+			query = strings.TrimSpace((*http.Request)(r).URL.Query().Get("q"))
+		}
+		if query == "" {
+			writeJSON(w, http.StatusOK, []fileJSON{})
+			return
+		}
+		if len(query) > 100 {
+			query = query[:100]
+		}
+		files, err := a.DB.SearchFiles(query, 24)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, decorate(a, files))
+	}
+}
+
+func apiFileInfo(a *app.App) constellation.HandlerApi {
+	return func(r *constellation.Request, w constellation.Response) {
+		f, ok := lookupGift(a, r, w)
+		if !ok {
+			return
+		}
+		decorated := decorate(a, []store.File{f})
+		if f.PasswordHash != nil && *f.PasswordHash != "" {
+			// Keep protected details behind the unlock endpoint.
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id":         f.PublicURL,
+				"file":       f.Name,
+				"secured":    true,
+				"expiration": f.ExpiresAt,
+				"uploader":   f.UploaderName,
+				"user":       decorated[0].User,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, decorated[0])
+	}
+}
+
+func apiUnlockFile(a *app.App) constellation.HandlerApi {
+	return throttle(a, 30, time.Minute, func(r *constellation.Request, w constellation.Response) {
+		f, ok := lookupGift(a, r, w)
+		if !ok {
+			return
+		}
+		if f.PasswordHash == nil || *f.PasswordHash == "" {
+			writeJSON(w, http.StatusOK, decorate(a, []store.File{f})[0])
+			return
+		}
+		payload, err := decodeFormOrJSON(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		password := asString(payload["password"])
+		if !auth.VerifyPassword(password, *f.PasswordHash) {
+			writeError(w, http.StatusUnauthorized, "invalid password")
+			return
+		}
+		writeJSON(w, http.StatusOK, decorate(a, []store.File{f})[0])
+	})
+}
+
+func apiDownload(a *app.App) constellation.HandlerApi {
+	return throttle(a, 40, time.Minute, func(r *constellation.Request, w constellation.Response) {
+		f, ok := lookupGift(a, r, w)
+		if !ok {
+			return
+		}
+		if f.PasswordHash != nil && *f.PasswordHash != "" {
+			payload, err := decodeFormOrJSON(r)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid request body")
+				return
+			}
+			if !auth.VerifyPassword(asString(payload["password"]), *f.PasswordHash) {
+				writeError(w, http.StatusUnauthorized, "invalid password")
+				return
+			}
+		}
+		if err := a.DB.IncrementDownload(f.ID); err != nil {
+			log.Printf("increment download for %s: %v", f.PublicURL, err)
+		}
+		ctx, cancel := context.WithTimeout((*http.Request)(r).Context(), 5*time.Minute)
+		defer cancel()
+		if err := a.TG.StreamFile(ctx, w, f.TelegramID, f.OriginalName, f.MimeType); err != nil {
+			log.Printf("telegram stream for %s: %v", f.PublicURL, err)
+		}
+	})
+}
+
+func apiUpload(a *app.App) constellation.HandlerApi {
+	return throttle(a, 12, 10*time.Minute, func(r *constellation.Request, w constellation.Response) {
+		handleUpload(a, r, w)
+	})
+}
+
+func handleUpload(a *app.App, r *constellation.Request, w constellation.Response) {
+	if !a.TG.Ready() {
+		writeError(w, http.StatusServiceUnavailable, "Telegram storage is not configured")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, a.Cfg.MaxUpload+(4<<20))
+	if err := (*http.Request)(r).ParseMultipartForm(8 << 20); err != nil {
+		writeError(w, http.StatusRequestEntityTooLarge, "upload too large or malformed form")
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+
+	original := app.SafeFilename((*http.Request)(r).FormValue("original_name"))
+	file, header, err := (*http.Request)(r).FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "please choose a file to send")
+		return
+	}
+	defer file.Close()
+
+	if original == "" {
+		original = app.SafeFilename(header.Filename)
+	}
+	if header.Size <= 0 || header.Size > a.Cfg.MaxUpload {
+		writeError(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("files must be between 1 byte and %s", app.FormatBytes(a.Cfg.MaxUpload)))
+		return
+	}
+	if ext := filepath.Ext(original); ext != "" {
+		mimeType := header.Header.Get("Content-Type")
+		if mimeType == "" || mimeType == "application/octet-stream" {
+			mimeType = mimeTypeByExt(ext)
+		}
+		header.Header.Set("Content-Type", mimeType)
+	} else {
+		header.Header.Set("Content-Type", "application/octet-stream")
+	}
+
+	name := strings.TrimSpace((*http.Request)(r).FormValue("name"))
+	if name == "" {
+		name = strings.TrimSuffix(original, filepath.Ext(original))
+	}
+	name = app.SafeFilename(name)
+	if len(name) > 255 {
+		writeError(w, http.StatusBadRequest, "title is too long")
+		return
+	}
+	if filepath.Ext(name) == "" {
+		if ext := filepath.Ext(original); ext != "" {
+			name += ext
+		}
+	}
+
+	description := strings.TrimSpace((*http.Request)(r).FormValue("description"))
+	if len(description) > 2000 {
+		writeError(w, http.StatusBadRequest, "description must be at most 2000 characters")
+		return
+	}
+	password := (*http.Request)(r).FormValue("password")
+	if len(password) > 0 && (len(password) < 4 || len(password) > 128) {
+		writeError(w, http.StatusBadRequest, "password must be between 4 and 128 characters")
+		return
+	}
+	customHours := 0
+	if raw := (*http.Request)(r).FormValue("custom_hours"); raw != "" {
+		_, _ = fmt.Sscanf(raw, "%d", &customHours)
+	}
+	expiresAt, err := app.ExpirationFromPreset((*http.Request)(r).FormValue("expiration"), customHours)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	caption := "Anesidora gift · " + name
+	if description != "" {
+		if len(description) > 900 {
+			description = description[:900]
+		}
+		caption += "\n" + description
+	}
+	ctx, cancel := context.WithTimeout((*http.Request)(r).Context(), 2*time.Minute)
+	defer cancel()
+	telegramID, err := a.TG.SendDocument(ctx, original, caption, file, header.Size)
+	if err != nil {
+		log.Printf("telegram upload failed: %v", err)
+		writeError(w, http.StatusBadGateway, "the vault could not accept this file; please try again")
+		return
+	}
+
+	var passwordHash *string
+	if password != "" {
+		hash, err := auth.HashPassword(password)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not protect gift")
+			return
+		}
+		passwordHash = &hash
+	}
+
+	uploader := "Anonymous"
+	var userID *int64
+	if user, ok := auth.CurrentUser(r, a.DB); ok {
+		id := user.ID
+		userID = &id
+		uploader = user.DisplayName
+	} else if given := strings.TrimSpace((*http.Request)(r).FormValue("uploader")); given != "" {
+		if len(given) > 80 {
+			given = given[:80]
+		}
+		uploader = given
+	}
+
+	record := store.File{
+		UserID:       userID,
+		UploaderName: uploader,
+		Name:         name,
+		OriginalName: original,
+		Description:  description,
+		TelegramID:   telegramID,
+		PasswordHash: passwordHash,
+		ExpiresAt:    expiresAt,
+		SizeBytes:    header.Size,
+		MimeType:     header.Header.Get("Content-Type"),
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		publicID, err := app.PublicID()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not create share link")
+			return
+		}
+		record.PublicURL = publicID
+		_, err = a.DB.CreateFile(record)
+		if err == nil {
+			redirect := "/gift/" + publicID
+			redirectOrJSON(r, w, redirect, map[string]any{
+				"success":  true,
+				"message":  "Your gift is wrapped and ready to share.",
+				"redirect": redirect,
+				"id":       publicID,
+				"file":     record.Public(),
+			})
+			return
+		}
+		if !isUniqueViolation(err) {
+			log.Printf("create file record: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not save gift metadata")
+			return
+		}
+	}
+	writeError(w, http.StatusInternalServerError, "could not allocate a share link")
+}
+
+func apiRegister(a *app.App) constellation.HandlerApi {
+	return throttle(a, 10, 10*time.Minute, func(r *constellation.Request, w constellation.Response) {
+		payload, err := decodeFormOrJSON(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		username := asString(payload["username"])
+		if username == "" {
+			username = asString(payload["name"])
+		}
+		displayName := asString(payload["display_name"])
+		if displayName == "" {
+			displayName = username
+		}
+		password := asString(payload["password"])
+		confirmation := asString(payload["password_confirmation"])
+
+		if !usernamePattern.MatchString(username) {
+			writeError(w, http.StatusBadRequest, "username must be 3-32 letters, numbers, or underscores")
+			return
+		}
+		if len(displayName) > 80 {
+			writeError(w, http.StatusBadRequest, "display name is too long")
+			return
+		}
+		if len(password) < 8 || len(password) > 128 {
+			writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
+			return
+		}
+		if confirmation != "" && confirmation != password {
+			writeError(w, http.StatusBadRequest, "passwords do not match")
+			return
+		}
+		if _, err := a.DB.UserByUsername(username); err == nil {
+			writeError(w, http.StatusConflict, "that username is already taken")
+			return
+		}
+		hash, err := auth.HashPassword(password)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not create account")
+			return
+		}
+		user, err := a.DB.CreateUser(username, displayName, hash)
+		if err != nil {
+			if isUniqueViolation(err) {
+				writeError(w, http.StatusConflict, "that username is already taken")
+				return
+			}
+			log.Printf("create user: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not create account")
+			return
+		}
+		if err := auth.StartSession(r, w, a.DB, user.ID); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not start session")
+			return
+		}
+		redirect := "/u/" + user.Username
+		redirectOrJSON(r, w, redirect, map[string]any{
+			"success":  true,
+			"message":  "Welcome to Anesidora.",
+			"user":     user.Info(),
+			"redirect": redirect,
+		})
+	})
+}
+
+func apiLogin(a *app.App) constellation.HandlerApi {
+	return throttle(a, 20, 10*time.Minute, func(r *constellation.Request, w constellation.Response) {
+		payload, err := decodeFormOrJSON(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		username := asString(payload["username"])
+		password := asString(payload["password"])
+		user, err := a.DB.UserByUsername(username)
+		if err != nil || !auth.VerifyPassword(password, user.PasswordHash) {
+			writeError(w, http.StatusUnauthorized, "username or password is incorrect")
+			return
+		}
+		if err := auth.StartSession(r, w, a.DB, user.ID); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not start session")
+			return
+		}
+		redirect := "/u/" + user.Username
+		redirectOrJSON(r, w, redirect, map[string]any{
+			"success":  true,
+			"message":  "Welcome back.",
+			"user":     user.Info(),
+			"redirect": redirect,
+		})
+	})
+}
+
+func apiLogout(a *app.App) constellation.HandlerApi {
+	return func(r *constellation.Request, w constellation.Response) {
+		auth.EndSession(r, w, a.DB)
+		if wantsJSON(r) {
+			writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "Signed out"})
+			return
+		}
+		http.Redirect(w, (*http.Request)(r), "/", http.StatusSeeOther)
+	}
+}
+
+func apiDeleteFile(a *app.App) constellation.HandlerApi {
+	return func(r *constellation.Request, w constellation.Response) {
+		user, ok := auth.CurrentUser(r, a.DB)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "please sign in first")
+			return
+		}
+		id := strings.TrimSpace(pathValue(r, "id"))
+		f, err := a.DB.FileByPublicURL(id)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "gift not found")
+			return
+		}
+		if f.UserID == nil || *f.UserID != user.ID {
+			writeError(w, http.StatusForbidden, "you do not own this gift")
+			return
+		}
+		if err := a.DB.DeleteFile(f.ID, user.ID); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not delete gift")
+			return
+		}
+		target := "/u/" + user.Username
+		if wantsJSON(r) {
+			writeJSON(w, http.StatusOK, map[string]any{"success": true, "redirect": target})
+			return
+		}
+		http.Redirect(w, (*http.Request)(r), target, http.StatusSeeOther)
+	}
+}
+
+func lookupGift(a *app.App, r *constellation.Request, w constellation.Response) (store.File, bool) {
+	id := strings.TrimSpace(pathValue(r, "id"))
+	f, err := a.DB.FileByPublicURL(id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "gift not found")
+		} else {
+			log.Printf("lookup gift %s: %v", id, err)
+			writeError(w, http.StatusInternalServerError, "internal server error")
+		}
+		return store.File{}, false
+	}
+	if f.Expired() {
+		writeError(w, http.StatusForbidden, "this gift has expired")
+		return store.File{}, false
+	}
+	return f, true
+}
+
+func writeStoreError(w constellation.Response, err error) {
+	log.Printf("store error: %v", err)
+	writeError(w, http.StatusInternalServerError, "internal server error")
+}
+
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint") || strings.Contains(msg, "duplicate key")
+}
+
+func mimeTypeByExt(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".pdf":
+		return "application/pdf"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".svg":
+		return "image/svg+xml"
+	case ".zip":
+		return "application/zip"
+	case ".txt", ".md":
+		return "text/plain; charset=utf-8"
+	case ".json":
+		return "application/json"
+	default:
+		return "application/octet-stream"
+	}
+}
