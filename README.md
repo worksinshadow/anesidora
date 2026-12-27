@@ -7,7 +7,7 @@
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.3-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
 [![Vercel](https://img.shields.io/badge/Deployed_on-Vercel-black?style=flat-square&logo=vercel)](https://vercel.com/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](LICENSE)
-[![wakatime](https://wakatime.com/badge/github/RyannKim327/Anesidora.svg)](https://wakatime.com/badge/github/RyannKim327/Anesidora)
+[![wakatime](https://wakatime.com/badge/github/worksinshadow/anesidora.svg)](https://wakatime.com/badge/github/worksinshadow/anesidora)
 
 Anesidora is a secure, premium file-sharing and file hosting web application built with **Laravel**. Inspired by **Anesidora** (meaning "giver of gifts" in Greek mythology), this platform allows users to share files as "gifts" with secure links, passwords, and custom metadata.
 
