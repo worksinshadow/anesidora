@@ -1,5 +1,5 @@
 <div align="center">
-  <img width="25" height="25" src="public/logo.svg" />
+  <img width="100" height="100" src="public/logo.svg" />
 </div>
 
 [![Go](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev)
@@ -146,10 +146,6 @@ By combining a thoughtful visual identity, accessible interactions, and privacy-
 ```bash
   constellation dev
 ```
-
----
-
-📂 **[app/](file:///home/mpop/Programming/php/Anesidora/app)** — Core Laravel backend logic.
 
 ---
 
