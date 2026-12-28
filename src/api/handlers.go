@@ -160,11 +160,22 @@ func apiDownload(a *app.App) constellation.HandlerApi {
 
 func apiUpload(a *app.App) constellation.HandlerApi {
 	return throttle(a, 12, 10*time.Minute, func(r *constellation.Request, w constellation.Response) {
-		handleUpload(a, r, w)
+		user, ok := auth.CurrentUser(r, a.DB)
+		if !ok {
+			// Programmatic uploads (fetch/XHR) get a 401; a plain browser form
+			// navigation is sent back to the sign-in page instead.
+			if wantsJSON(r) || (*http.Request)(r).Header.Get("Sec-Fetch-Mode") != "navigate" {
+				writeError(w, http.StatusUnauthorized, "please sign in to send a gift")
+				return
+			}
+			http.Redirect(w, (*http.Request)(r), "/login?next=/upload", http.StatusSeeOther)
+			return
+		}
+		handleUpload(a, r, w, user)
 	})
 }
 
-func handleUpload(a *app.App, r *constellation.Request, w constellation.Response) {
+func handleUpload(a *app.App, r *constellation.Request, w constellation.Response, user store.User) {
 	if !a.TG.Ready() {
 		writeError(w, http.StatusServiceUnavailable, "Telegram storage is not configured")
 		return
@@ -263,22 +274,10 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 		passwordHash = &hash
 	}
 
-	uploader := "Anonymous"
-	var userID *int64
-	if user, ok := auth.CurrentUser(r, a.DB); ok {
-		id := user.ID
-		userID = &id
-		uploader = user.DisplayName
-	} else if given := strings.TrimSpace((*http.Request)(r).FormValue("uploader")); given != "" {
-		if len(given) > 80 {
-			given = given[:80]
-		}
-		uploader = given
-	}
-
+	userID := user.ID
 	record := store.File{
-		UserID:       userID,
-		UploaderName: uploader,
+		UserID:       &userID,
+		UploaderName: user.DisplayName,
 		Name:         name,
 		OriginalName: original,
 		Description:  description,
@@ -364,6 +363,14 @@ func apiRegister(a *app.App) constellation.HandlerApi {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		if current, ok := auth.CurrentUser(r, a.DB); ok {
+			if wantsJSON(r) || (*http.Request)(r).Header.Get("Sec-Fetch-Mode") != "navigate" {
+				writeError(w, http.StatusConflict, "you are already signed in")
+				return
+			}
+			http.Redirect(w, (*http.Request)(r), redirectTarget(r, payload, "/u/"+current.Username), http.StatusSeeOther)
+			return
+		}
 		username := asString(payload["username"])
 		if username == "" {
 			username = asString(payload["name"])
@@ -414,7 +421,7 @@ func apiRegister(a *app.App) constellation.HandlerApi {
 			writeError(w, http.StatusInternalServerError, "could not start session")
 			return
 		}
-		redirect := "/u/" + user.Username
+		redirect := redirectTarget(r, payload, "/u/"+user.Username)
 		redirectOrJSON(r, w, redirect, map[string]any{
 			"success":  true,
 			"message":  "Welcome to Anesidora.",
@@ -431,6 +438,14 @@ func apiLogin(a *app.App) constellation.HandlerApi {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		if current, ok := auth.CurrentUser(r, a.DB); ok {
+			if wantsJSON(r) || (*http.Request)(r).Header.Get("Sec-Fetch-Mode") != "navigate" {
+				writeError(w, http.StatusConflict, "you are already signed in")
+				return
+			}
+			http.Redirect(w, (*http.Request)(r), redirectTarget(r, payload, "/u/"+current.Username), http.StatusSeeOther)
+			return
+		}
 		username := asString(payload["username"])
 		password := asString(payload["password"])
 		user, err := a.DB.UserByUsername(username)
@@ -442,7 +457,7 @@ func apiLogin(a *app.App) constellation.HandlerApi {
 			writeError(w, http.StatusInternalServerError, "could not start session")
 			return
 		}
-		redirect := "/u/" + user.Username
+		redirect := redirectTarget(r, payload, "/u/"+user.Username)
 		redirectOrJSON(r, w, redirect, map[string]any{
 			"success":  true,
 			"message":  "Welcome back.",

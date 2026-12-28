@@ -12,13 +12,13 @@ func Endpoints(a *app.App) []constellation.Endpoint {
 		{Path: "/", Method: constellation.GET, Title: "Anesidora · Files, wrapped as gifts", Handler: constellation.HandlerSetup{Web: homePage(a)}},
 		{Path: "/about", Method: constellation.GET, Title: "About · Anesidora", Handler: constellation.HandlerSetup{Web: aboutPage(a)}},
 		{Path: "/files", Method: constellation.GET, Title: "Discover · Anesidora", Handler: constellation.HandlerSetup{Web: filesPage(a)}},
-		{Path: "/upload", Method: constellation.GET, Title: "Send a gift · Anesidora", Handler: constellation.HandlerSetup{Web: uploadPage(a)}},
+		{Path: "/upload", Method: constellation.GET, Title: "Send a gift · Anesidora", Handler: constellation.HandlerSetup{Api: authRequiredPage(a, "Send a gift · Anesidora", "/login?next=/upload", uploadPage(a))}},
 		{Path: "/gift/{id}", Method: constellation.GET, Title: "Gift · Anesidora", Handler: constellation.HandlerSetup{Web: giftPage(a)}},
 		{Path: "/search", Method: constellation.GET, Title: "Search · Anesidora", Handler: constellation.HandlerSetup{Web: searchPage(a)}},
 		{Path: "/search/{query}", Method: constellation.GET, Title: "Search · Anesidora", Handler: constellation.HandlerSetup{Web: searchPage(a)}},
 		{Path: "/u/{username}", Method: constellation.GET, Title: "Profile · Anesidora", Handler: constellation.HandlerSetup{Web: profilePage(a)}},
-		{Path: "/login", Method: constellation.GET, Title: "Sign in · Anesidora", Handler: constellation.HandlerSetup{Web: loginPage(a)}},
-		{Path: "/register", Method: constellation.GET, Title: "Create account · Anesidora", Handler: constellation.HandlerSetup{Web: registerPage(a)}},
+		{Path: "/login", Method: constellation.GET, Title: "Sign in · Anesidora", Handler: constellation.HandlerSetup{Api: guestOnlyPage(a, "Sign in · Anesidora", loginPage(a))}},
+		{Path: "/register", Method: constellation.GET, Title: "Create account · Anesidora", Handler: constellation.HandlerSetup{Api: guestOnlyPage(a, "Create account · Anesidora", registerPage(a))}},
 	}
 }
 

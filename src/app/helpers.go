@@ -53,6 +53,21 @@ func ExpirationFromPreset(preset string, customHours int) (*time.Time, error) {
 	return &exp, nil
 }
 
+// SafeRedirect returns the first local relative path from candidates, or fallback.
+// It rejects absolute URLs, scheme-relative paths, backslashes and control characters
+// so a "next" parameter cannot turn into an open redirect.
+func SafeRedirect(fallback string, candidates ...string) string {
+	for _, raw := range candidates {
+		target := strings.TrimSpace(raw)
+		if target == "" || !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") ||
+			strings.Contains(target, "\\") || strings.ContainsAny(target, "\r\n") {
+			continue
+		}
+		return target
+	}
+	return fallback
+}
+
 // SafeFilename keeps only a clean base name (no path traversal or control characters).
 func SafeFilename(name string) string {
 	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))

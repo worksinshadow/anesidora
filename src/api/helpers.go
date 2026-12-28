@@ -116,6 +116,10 @@ func decorate(a *app.App, files []store.File) []fileJSON {
 	return out
 }
 
+func redirectTarget(r *constellation.Request, payload map[string]any, fallback string) string {
+	return app.SafeRedirect(fallback, asString(payload["next"]), (*http.Request)(r).URL.Query().Get("next"))
+}
+
 func redirectOrJSON(r *constellation.Request, w constellation.Response, target string, payload map[string]any) {
 	if wantsJSON(r) {
 		writeJSON(w, http.StatusCreated, payload)
