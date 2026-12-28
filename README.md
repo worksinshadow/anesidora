@@ -1,9 +1,13 @@
 <div align="center">
-  <img width="100" height="100" src="public/logo.svg" />
+  <img width="150" height="150" src="public/logo.svg" />
+  <span>
+    <h1>Anesidora</h1>
+    <h3>A File hosting platform develop to try the constellation framework</h3>
+  </span>
 </div>
 
 [![Go](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev)
-[![Constellation](https://img.shields.io/badge/Constellationhttps://constellation-framework.vercel.app/docs/elements-v1.5.1-orange?style=flat-square)](https://constellation-framework.vercel.app/)
+[![Constellation](https://constellation-framework.vercel.app/docs/elements-v1.5.1-e8883b?style=flat-square)](https://constellation-framework.vercel.app/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.3-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
 [![Vercel](https://img.shields.io/badge/Deployed_on-Vercel-black?style=flat-square&logo=vercel)](https://vercel.com/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](LICENSE)

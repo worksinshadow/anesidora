@@ -44,6 +44,16 @@ func (c *Client) Ready() bool {
 	return c.token != "" && c.chatID != ""
 }
 
+// safeErr removes the bot token from network errors, which include the request URL.
+func (c *Client) safeErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := strings.ReplaceAll(err.Error(), "/bot"+c.token, "/bot<redacted>")
+	msg = strings.ReplaceAll(msg, url.QueryEscape(c.token), "<redacted>")
+	return errors.New(msg)
+}
+
 type apiResponse struct {
 	OK          bool            `json:"ok"`
 	Description string          `json:"description"`
@@ -97,13 +107,13 @@ func (c *Client) SendDocument(ctx context.Context, filename, caption string, src
 	endpoint := fmt.Sprintf("%s/bot%s/sendDocument", apiBase, url.PathEscape(c.token))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, temp)
 	if err != nil {
-		return "", err
+		return "", c.safeErr(err)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("telegram request: %w", err)
+		return "", fmt.Errorf("telegram request: %w", c.safeErr(err))
 	}
 	defer resp.Body.Close()
 
@@ -141,11 +151,11 @@ func (c *Client) GetFilePath(ctx context.Context, fileID string) (string, error)
 	endpoint := fmt.Sprintf("%s/bot%s/getFile?file_id=%s", apiBase, url.PathEscape(c.token), url.QueryEscape(fileID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", err
+		return "", c.safeErr(err)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("telegram request: %w", err)
+		return "", fmt.Errorf("telegram request: %w", c.safeErr(err))
 	}
 	defer resp.Body.Close()
 
@@ -208,11 +218,11 @@ func (c *Client) streamOne(ctx context.Context, w io.Writer, fileID string) erro
 	fileURL := fmt.Sprintf("%s/file/bot%s/%s", apiBase, url.PathEscape(c.token), strings.TrimPrefix(filePath, "/"))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
 	if err != nil {
-		return err
+		return c.safeErr(err)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("telegram download: %w", err)
+		return fmt.Errorf("telegram download: %w", c.safeErr(err))
 	}
 	defer resp.Body.Close()
 

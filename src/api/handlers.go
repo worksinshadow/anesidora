@@ -181,13 +181,27 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, a.Cfg.MaxUpload+(4<<20))
+	chunkSize := a.Cfg.ChunkSize
+	if chunkSize <= 0 {
+		chunkSize = 20 << 20
+	}
+
+	// Each HTTP request carries at most one 20MB chunk (+ form overhead), so the
+	// server never needs to accept the whole file in a single body. The browser
+	// splits large files client-side (see public/app.js).
+	r.Body = http.MaxBytesReader(w, r.Body, chunkSize+(4<<20))
 	if err := (*http.Request)(r).ParseMultipartForm(8 << 20); err != nil {
-		writeError(w, http.StatusRequestEntityTooLarge, "upload too large or malformed form")
+		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("upload chunk too large; max %s per request. Large files are split into 20MB chunks automatically.", app.FormatBytes(chunkSize)))
 		return
 	}
 	if r.MultipartForm != nil {
 		defer r.MultipartForm.RemoveAll()
+	}
+
+	// Chunked browser upload: client sends the file as sequential 20MB parts.
+	if (*http.Request)(r).FormValue("total_chunks") != "" {
+		handleChunkedUploadParsed(a, r, w, user)
+		return
 	}
 
 	original := app.SafeFilename((*http.Request)(r).FormValue("original_name"))
@@ -252,7 +266,7 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 	}
 
 	// Upload to Telegram in 20MB chunks (Telegram Bot API file limit is 50MB, but we keep margin).
-	chunks, err := uploadChunks((*http.Request)(r).Context(), a, original, name, file, header.Size)
+	chunks, err := uploadChunks(context.Background(), a, original, name, file, header.Size)
 	if err != nil {
 		log.Printf("telegram chunk upload failed: %v", err)
 		writeError(w, http.StatusBadGateway, "the vault could not accept this file; please try again")
@@ -287,32 +301,7 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 		SizeBytes:    header.Size,
 		MimeType:     header.Header.Get("Content-Type"),
 	}
-	for attempt := 0; attempt < 5; attempt++ {
-		publicID, err := app.PublicID()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not create share link")
-			return
-		}
-		record.PublicURL = publicID
-		_, err = a.DB.CreateFile(record)
-		if err == nil {
-			redirect := "/gift/" + publicID
-			redirectOrJSON(r, w, redirect, map[string]any{
-				"success":  true,
-				"message":  "Your gift is wrapped and ready to share.",
-				"redirect": redirect,
-				"id":       publicID,
-				"file":     record.Public(),
-			})
-			return
-		}
-		if !isUniqueViolation(err) {
-			log.Printf("create file record: %v", err)
-			writeError(w, http.StatusInternalServerError, "could not save gift metadata")
-			return
-		}
-	}
-	writeError(w, http.StatusInternalServerError, "could not allocate a share link")
+	_ = saveFileRecord(a, r, w, record)
 }
 
 // uploadChunks splits the source into chunkSize pieces and uploads each to Telegram.
@@ -341,7 +330,7 @@ func uploadChunks(ctx context.Context, a *app.App, originalName, title string, s
 			caption = fmt.Sprintf("Anesidora gift: %s (chunk %d/%d)", title, i+1, chunkCount)
 		}
 
-		uploadCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		uploadCtx, cancel := context.WithTimeout(ctx, telegramUploadTimeout)
 		fileID, err := a.TG.SendDocument(uploadCtx, partName, caption, io.LimitReader(src, n))
 		cancel()
 		if err != nil {
@@ -488,7 +477,12 @@ func apiDeleteFile(a *app.App) constellation.HandlerApi {
 		id := strings.TrimSpace(pathValue(r, "id"))
 		f, err := a.DB.FileByPublicURL(id)
 		if err != nil {
-			writeError(w, http.StatusNotFound, "gift not found")
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
+				writeError(w, http.StatusNotFound, "gift not found")
+			} else {
+				log.Printf("delete lookup %s: %v", id, err)
+				writeError(w, http.StatusInternalServerError, "could not delete gift")
+			}
 			return
 		}
 		if f.UserID == nil || *f.UserID != user.ID {
@@ -496,6 +490,11 @@ func apiDeleteFile(a *app.App) constellation.HandlerApi {
 			return
 		}
 		if err := a.DB.DeleteFile(f.ID, user.ID); err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
+				writeError(w, http.StatusNotFound, "gift not found")
+				return
+			}
+			log.Printf("delete file %s: %v", id, err)
 			writeError(w, http.StatusInternalServerError, "could not delete gift")
 			return
 		}

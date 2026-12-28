@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"time"
 
 	"anesidora-go/src/app"
@@ -25,7 +26,7 @@ func uploadPage(a *app.App) constellation.HandlerWeb {
 				elements.Div(constellation.WebComponent{Class: "paper-card desk-form", Children: []any{
 					elements.Div(constellation.WebComponent{Class: "alert alert-error", Attributes: attrs("id", "upload-errors", "hidden", "")}),
 					elements.Div(constellation.WebComponent{Class: "alert alert-success", Attributes: attrs("id", "upload-success", "hidden", "")}),
-					elements.Form(constellation.WebComponent{Attributes: attrs("id", "upload-form", "action", "/api/upload", "method", "post", "enctype", "multipart/form-data", "autocomplete", "off"), Children: []any{
+					elements.Form(constellation.WebComponent{Attributes: attrs("id", "upload-form", "action", "/api/upload", "method", "post", "enctype", "multipart/form-data", "autocomplete", "off", "data-max-upload", fmt.Sprintf("%d", a.Cfg.MaxUpload)), Children: []any{
 						elements.Label(constellation.WebComponent{Class: "drop-zone", Attributes: attrs("id", "drop-zone", "for", "file-input"), Children: []any{
 							elements.Input(constellation.WebComponent{Attributes: attrs("type", "file", "id", "file-input", "name", "file", "required", "")}),
 							elements.Span(constellation.WebComponent{Class: "drop-icon", Attributes: attrs("aria-hidden", "true"), Text: "✦"}),

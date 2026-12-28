@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,4 +48,22 @@ func TestUploadRequiresAuth(t *testing.T) {
 			t.Fatalf("Location = %q, want %q", got, "/login?next=/upload")
 		}
 	})
+}
+
+func TestAppJSIsServed(t *testing.T) {
+	constellation.Endpoints = nil
+	a := &app.App{DB: &store.Store{}, Limiter: app.NewLimiter(time.Minute)}
+	for _, endpoint := range Endpoints(a) {
+		constellation.AddEndpoint(endpoint)
+	}
+	handler := constellation.NewHandler(nil)
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app.js", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if !strings.Contains(rec.Body.String(), "total_chunks") {
+		t.Fatal("served app.js does not contain chunked upload logic")
+	}
 }

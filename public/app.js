@@ -56,7 +56,25 @@
       customHours.hidden = expiration.value !== 'custom';
     });
 
-    form.addEventListener('submit', (e) => {
+    const postChunk = (data, onProgress) => new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', form.getAttribute('action'));
+      xhr.setRequestHeader('Accept', 'application/json');
+      if (onProgress) {
+        xhr.upload.addEventListener('progress', (e) => {
+          if (e.lengthComputable) onProgress(e.loaded, e.total);
+        });
+      }
+      xhr.addEventListener('load', () => {
+        let payload = {};
+        try { payload = JSON.parse(xhr.responseText); } catch (_) { /* ignore */ }
+        resolve({ status: xhr.status, payload });
+      });
+      xhr.addEventListener('error', () => reject(new Error('network')));
+      xhr.send(data);
+    });
+
+    form.addEventListener('submit', async (e) => {
       e.preventDefault();
       errors.hidden = true;
       success.hidden = true;
@@ -64,45 +82,99 @@
         showError('Please choose a file to send.');
         return;
       }
-      const data = new FormData(form);
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', form.getAttribute('action'));
-      xhr.setRequestHeader('Accept', 'application/json');
+      const file = fileInput.files[0];
+      const CHUNK_SIZE = 20 * 1024 * 1024; // 20MB per request/chunk
+      const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+      const maxBytes = Number(form.dataset.maxUpload || 0);
+      if (maxBytes > 0 && file.size > maxBytes) {
+        showError(`This file is too large. Maximum is ${formatBytes(maxBytes)}.`);
+        return;
+      }
+
       submitBtn.disabled = true;
       submitBtn.textContent = 'Wrapping…';
       progressWrap.hidden = false;
       progressBar.style.width = '0%';
       progressPercent.textContent = '0%';
 
-      xhr.upload.addEventListener('progress', (e) => {
-        if (e.lengthComputable) {
-          const pct = Math.round((e.loaded / e.total) * 100);
-          progressBar.style.width = pct + '%';
-          progressPercent.textContent = pct + '%';
-        }
-      });
-      xhr.addEventListener('load', () => {
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'Wrap & create link';
-        let payload = {};
-        try { payload = JSON.parse(xhr.responseText); } catch (_) { /* ignore */ }
-        if (xhr.status >= 200 && xhr.status < 300 && payload.success) {
+      const setProgress = (sentBytes) => {
+        const pct = Math.min(100, Math.round((sentBytes / file.size) * 100));
+        progressBar.style.width = pct + '%';
+        progressPercent.textContent = totalChunks > 1
+          ? `${pct}% (${Math.min(Math.ceil(sentBytes / CHUNK_SIZE), totalChunks)}/${totalChunks} chunks)`
+          : `${pct}%`;
+      };
+
+      try {
+        let uploadId = '';
+        for (let i = 0; i < totalChunks; i++) {
+          const start = i * CHUNK_SIZE;
+          const end = Math.min(file.size, start + CHUNK_SIZE);
+          const blob = file.slice(start, end);
+
+          const data = new FormData();
+          data.append('file', blob, file.name);
+          data.append('upload_id', uploadId);
+          data.append('chunk_index', String(i));
+          data.append('total_chunks', String(totalChunks));
+          data.append('total_size', String(file.size));
+          data.append('original_name', file.name);
+          // metadata (server uses them on the first chunk / session creation)
+          data.append('name', ($('name') && $('name').value) || '');
+          data.append('description', ($('description') && $('description').value) || '');
+          data.append('password', ($('password') && $('password').value) || '');
+          data.append('expiration', ($('expiration') && $('expiration').value) || '');
+          data.append('custom_hours', ($('custom_hours') && $('custom_hours').value) || '');
+
+          let status = 0;
+          let payload = {};
+          // A transient proxy/hot-reload disconnect or slow Telegram response can
+          // interrupt one chunk; retry the same chunk with the same upload_id.
+          for (let attempt = 0; attempt < 4; attempt++) {
+            try {
+              const result = await postChunk(data, (loaded) => {
+                setProgress(start + Math.min(loaded, end - start));
+              });
+              status = result.status;
+              payload = result.payload;
+            } catch (_) {
+              status = 0;
+              payload = {};
+            }
+            if (status >= 200 && status < 300 && payload.success) break;
+            if (attempt < 3) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+          }
+
+          if (status < 200 || status >= 300 || !payload.success) {
+            progressWrap.hidden = true;
+            showError(payload.error || 'Upload failed. Please try again.');
+            return;
+          }
+
+          if (payload.chunked) {
+            uploadId = payload.upload_id || uploadId;
+            setProgress(end);
+            // continue to next chunk
+            continue;
+          }
+
+          // Final response (small file single-shot, or last chunk assembled)
           progressBar.style.width = '100%';
           progressPercent.textContent = '100%';
           showSuccess(payload.message || 'Your gift is ready.');
           setTimeout(() => { location.href = payload.redirect || '/'; }, 700);
-        } else {
-          progressWrap.hidden = true;
-          showError(payload.error || 'Upload failed. Please try again.');
+          return;
         }
-      });
-      xhr.addEventListener('error', () => {
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'Wrap & create link';
+        // Should not happen: last chunk should return final response
+        progressWrap.hidden = true;
+        showError('Upload did not complete. Please try again.');
+      } catch (_) {
         progressWrap.hidden = true;
         showError('A network error interrupted the upload.');
-      });
-      xhr.send(data);
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Wrap & create link';
+      }
     });
   }
 
@@ -315,9 +387,31 @@
 
   /* ---------- Owner gift removal ---------- */
   document.querySelectorAll('[data-delete-form]').forEach((deleteForm) => {
-    deleteForm.addEventListener('submit', (e) => {
-      if (!confirm('Remove this gift link? The file remains in the vault.')) {
-        e.preventDefault();
+    deleteForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!confirm('Remove this gift link? The file remains in the vault.')) return;
+      const btn = deleteForm.querySelector('button[type="submit"]');
+      if (btn) { btn.disabled = true; btn.textContent = 'Removing…'; }
+      try {
+        const response = await fetch(deleteForm.getAttribute('action'), {
+          method: 'POST',
+          headers: { 'Accept': 'application/json' }
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.success) {
+          alert(data.error || 'Could not delete this gift.');
+          if (btn) { btn.disabled = false; btn.textContent = 'Remove'; }
+          return;
+        }
+        const item = deleteForm.closest('.gift-item');
+        if (item) {
+          item.remove();
+        } else {
+          location.href = data.redirect || location.href;
+        }
+      } catch (_) {
+        // Fallback to normal form submission.
+        deleteForm.submit();
       }
     });
   });
