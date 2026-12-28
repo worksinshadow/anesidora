@@ -262,12 +262,17 @@ func (s *Store) FilesByUser(userID int64, includeProtected bool) ([]File, error)
 }
 
 func (s *Store) IncrementDownload(id int64) error {
-	_, err := s.Exec("UPDATE tbl_files SET downloads = downloads + 1 WHERE id = ?", id)
+	query := "UPDATE tbl_files SET downloads = downloads + 1 WHERE id = " + db.Placeholder(s.Dialect, 1)
+	_, err := s.Exec(query, id)
 	return err
 }
 
 func (s *Store) DeleteFile(id, userID int64) error {
-	result, err := s.Exec("DELETE FROM tbl_files WHERE id = ? AND user_id = ?", id, userID)
+	// db.Delete rebinds '?' placeholders to '$1', '$2' on PostgreSQL; raw
+	// Exec passes '?' straight through and fails with a SQL syntax error.
+	result, err := db.Delete[File](s.DB).
+		Where("id = ? AND user_id = ?", id, userID).
+		Exec()
 	if err != nil {
 		return err
 	}

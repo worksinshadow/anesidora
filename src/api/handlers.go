@@ -471,7 +471,11 @@ func apiDeleteFile(a *app.App) constellation.HandlerApi {
 	return func(r *constellation.Request, w constellation.Response) {
 		user, ok := auth.CurrentUser(r, a.DB)
 		if !ok {
-			writeError(w, http.StatusUnauthorized, "please sign in first")
+			if wantsJSON(r) || (*http.Request)(r).Header.Get("Sec-Fetch-Mode") != "navigate" {
+				writeError(w, http.StatusUnauthorized, "please sign in first")
+				return
+			}
+			http.Redirect(w, (*http.Request)(r), "/login?next="+(*http.Request)(r).URL.Path, http.StatusSeeOther)
 			return
 		}
 		id := strings.TrimSpace(pathValue(r, "id"))
@@ -494,12 +498,12 @@ func apiDeleteFile(a *app.App) constellation.HandlerApi {
 				writeError(w, http.StatusNotFound, "gift not found")
 				return
 			}
-			log.Printf("delete file %s: %v", id, err)
+			log.Printf("delete file %s (db id %d): %v", id, f.ID, err)
 			writeError(w, http.StatusInternalServerError, "could not delete gift")
 			return
 		}
 		target := "/u/" + user.Username
-		if wantsJSON(r) {
+		if wantsJSON(r) || (*http.Request)(r).Header.Get("Sec-Fetch-Mode") != "navigate" {
 			writeJSON(w, http.StatusOK, map[string]any{"success": true, "redirect": target})
 			return
 		}
