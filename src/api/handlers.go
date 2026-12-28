@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -84,7 +86,6 @@ func apiFileInfo(a *app.App) constellation.HandlerApi {
 		}
 		decorated := decorate(a, []store.File{f})
 		if f.PasswordHash != nil && *f.PasswordHash != "" {
-			// Keep protected details behind the unlock endpoint.
 			writeJSON(w, http.StatusOK, map[string]any{
 				"id":         f.PublicURL,
 				"file":       f.Name,
@@ -140,12 +141,18 @@ func apiDownload(a *app.App) constellation.HandlerApi {
 				return
 			}
 		}
+		chunks, err := f.Chunks()
+		if err != nil || len(chunks) == 0 {
+			writeError(w, http.StatusInternalServerError, "file storage record is invalid")
+			return
+		}
 		if err := a.DB.IncrementDownload(f.ID); err != nil {
 			log.Printf("increment download for %s: %v", f.PublicURL, err)
 		}
-		ctx, cancel := context.WithTimeout((*http.Request)(r).Context(), 5*time.Minute)
+		// Allow enough time for reassembling multiple chunks.
+		ctx, cancel := context.WithTimeout((*http.Request)(r).Context(), 10*time.Minute)
 		defer cancel()
-		if err := a.TG.StreamFile(ctx, w, f.TelegramID, f.OriginalName, f.MimeType); err != nil {
+		if err := a.TG.StreamChunks(ctx, w, chunks, f.OriginalName, f.MimeType, f.SizeBytes); err != nil {
 			log.Printf("telegram stream for %s: %v", f.PublicURL, err)
 		}
 	})
@@ -233,19 +240,16 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 		return
 	}
 
-	caption := "Anesidora gift · " + name
-	if description != "" {
-		if len(description) > 900 {
-			description = description[:900]
-		}
-		caption += "\n" + description
-	}
-	ctx, cancel := context.WithTimeout((*http.Request)(r).Context(), 2*time.Minute)
-	defer cancel()
-	telegramID, err := a.TG.SendDocument(ctx, original, caption, file, header.Size)
+	// Upload to Telegram in 20MB chunks (Telegram Bot API file limit is 50MB, but we keep margin).
+	chunks, err := uploadChunks((*http.Request)(r).Context(), a, original, name, file, header.Size)
 	if err != nil {
-		log.Printf("telegram upload failed: %v", err)
+		log.Printf("telegram chunk upload failed: %v", err)
 		writeError(w, http.StatusBadGateway, "the vault could not accept this file; please try again")
+		return
+	}
+	chunkJSON, err := json.Marshal(chunks)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not record file chunks")
 		return
 	}
 
@@ -278,7 +282,7 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 		Name:         name,
 		OriginalName: original,
 		Description:  description,
-		TelegramID:   telegramID,
+		FileChunk:    string(chunkJSON),
 		PasswordHash: passwordHash,
 		ExpiresAt:    expiresAt,
 		SizeBytes:    header.Size,
@@ -310,6 +314,47 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 		}
 	}
 	writeError(w, http.StatusInternalServerError, "could not allocate a share link")
+}
+
+// uploadChunks splits the source into chunkSize pieces and uploads each to Telegram.
+// A 40MB file with a 20MB chunk size produces 2 uploads, matching the JSONB chunk plan.
+func uploadChunks(ctx context.Context, a *app.App, originalName, title string, src io.Reader, totalSize int64) ([]store.FileChunk, error) {
+	chunkSize := a.Cfg.ChunkSize
+	if chunkSize <= 0 {
+		chunkSize = 20 << 20
+	}
+	chunkCount := int((totalSize + chunkSize - 1) / chunkSize)
+	if chunkCount < 1 {
+		chunkCount = 1
+	}
+
+	chunks := make([]store.FileChunk, 0, chunkCount)
+	remaining := totalSize
+	for i := 0; i < chunkCount; i++ {
+		n := chunkSize
+		if remaining < n {
+			n = remaining
+		}
+		partName := originalName
+		caption := fmt.Sprintf("Anesidora gift: %s", title)
+		if chunkCount > 1 {
+			partName = fmt.Sprintf("%s.part%03d", originalName, i+1)
+			caption = fmt.Sprintf("Anesidora gift: %s (chunk %d/%d)", title, i+1, chunkCount)
+		}
+
+		uploadCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		fileID, err := a.TG.SendDocument(uploadCtx, partName, caption, io.LimitReader(src, n))
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		chunks = append(chunks, store.FileChunk{Index: i, FileID: fileID, Size: n, Name: partName})
+		remaining -= n
+	}
+	if remaining != 0 {
+		return nil, fmt.Errorf("chunking mismatch: %d bytes remaining", remaining)
+	}
+	return chunks, nil
 }
 
 func apiRegister(a *app.App) constellation.HandlerApi {

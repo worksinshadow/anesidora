@@ -13,6 +13,7 @@ type Config struct {
 	TelegramChat  string
 	Port          string
 	MaxUpload     int64
+	ChunkSize     int64
 }
 
 // Load reads configuration from environment variables (populated from .env by main).
@@ -23,6 +24,7 @@ func Load() Config {
 		TelegramChat:  strings.TrimSpace(os.Getenv("TELEGRAM_CHAT_ID")),
 		Port:          strings.TrimSpace(os.Getenv("PORT")),
 		MaxUpload:     maxUploadBytes(),
+		ChunkSize:     20 << 20, // 20MB per Telegram document (safe under 25MB limit)
 	}
 }
 
@@ -32,14 +34,11 @@ func (c Config) TelegramReady() bool {
 }
 
 func maxUploadBytes() int64 {
-	const telegramLimit = 50 << 20 // Bot API document upload limit: 50 MiB
+	const defaultMax = 100 << 20 // 100 MiB total; stored as 20MB chunks in Telegram
 	if raw := strings.TrimSpace(os.Getenv("MAX_UPLOAD_MB")); raw != "" {
 		if mb, err := strconv.ParseInt(raw, 10, 64); err == nil && mb > 0 {
-			limit := mb << 20
-			if limit < telegramLimit {
-				return limit
-			}
+			return mb << 20
 		}
 	}
-	return telegramLimit
+	return defaultMax
 }

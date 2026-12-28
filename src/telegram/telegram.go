@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"anesidora-go/src/config"
+	"anesidora-go/src/store"
 )
 
 const apiBase = "https://api.telegram.org"
@@ -34,7 +35,7 @@ func New(cfg config.Config) *Client {
 		token:  cfg.TelegramToken,
 		chatID: cfg.TelegramChat,
 		http: &http.Client{
-			Transport: &http.Transport{ResponseHeaderTimeout: 45 * time.Second},
+			Transport: &http.Transport{ResponseHeaderTimeout: 60 * time.Second},
 		},
 	}
 }
@@ -49,10 +50,10 @@ type apiResponse struct {
 	Result      json.RawMessage `json:"result"`
 }
 
-// SendDocument uploads a file to the configured Telegram chat and returns its file_id.
-// The multipart body is staged in a temporary file so large uploads do not sit in RAM
+// SendDocument uploads a document to the configured Telegram chat and returns its file_id.
+// The multipart body is staged in a temporary file so uploads do not sit in RAM
 // and Telegram receives a request with a known Content-Length.
-func (c *Client) SendDocument(ctx context.Context, filename, caption string, src io.Reader, size int64) (string, error) {
+func (c *Client) SendDocument(ctx context.Context, filename, caption string, src io.Reader) (string, error) {
 	if !c.Ready() {
 		return "", ErrNotConfigured
 	}
@@ -68,9 +69,11 @@ func (c *Client) SendDocument(ctx context.Context, filename, caption string, src
 		temp.Close()
 		return "", err
 	}
-	if err := writer.WriteField("caption", caption); err != nil {
-		temp.Close()
-		return "", err
+	if caption != "" {
+		if err := writer.WriteField("caption", caption); err != nil {
+			temp.Close()
+			return "", err
+		}
 	}
 	part, err := writer.CreateFormFile("document", filename)
 	if err != nil {
@@ -169,8 +172,35 @@ func (c *Client) GetFilePath(ctx context.Context, fileID string) (string, error)
 	return result.FilePath, nil
 }
 
-// StreamFile proxies bytes from Telegram to the browser so the bot token is never exposed.
-func (c *Client) StreamFile(ctx context.Context, w http.ResponseWriter, fileID, filename, mimeType string) error {
+// StreamChunks proxies a chunked file from Telegram to the browser in order.
+// The bot token is never exposed to the client.
+func (c *Client) StreamChunks(ctx context.Context, w http.ResponseWriter, chunks []store.FileChunk, filename, mimeType string, totalSize int64) error {
+	if len(chunks) == 0 {
+		return errors.New("file has no stored chunks")
+	}
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if totalSize > 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(totalSize))
+	}
+
+	for _, chunk := range chunks {
+		if err := c.streamOne(ctx, w, chunk.FileID); err != nil {
+			return fmt.Errorf("chunk %d: %w", chunk.Index, err)
+		}
+		// Flush when supported so large downloads start promptly.
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+	return nil
+}
+
+func (c *Client) streamOne(ctx context.Context, w io.Writer, fileID string) error {
 	filePath, err := c.GetFilePath(ctx, fileID)
 	if err != nil {
 		return err
@@ -188,18 +218,6 @@ func (c *Client) StreamFile(ctx context.Context, w http.ResponseWriter, fileID, 
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("telegram download returned status %d", resp.StatusCode)
-	}
-	if mimeType == "" {
-		mimeType = resp.Header.Get("Content-Type")
-	}
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if resp.ContentLength >= 0 {
-		w.Header().Set("Content-Length", fmt.Sprint(resp.ContentLength))
 	}
 	_, err = io.Copy(w, resp.Body)
 	return err

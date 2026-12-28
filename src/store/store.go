@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/RyannKim327/constellation"
 	"github.com/RyannKim327/constellation/db"
-	"github.com/RyannKim327/constellation/schema"
 )
 
 var (
@@ -18,6 +18,14 @@ var (
 	ErrInvalidPassword = errors.New("invalid password")
 	ErrUnauthorized    = errors.New("unauthorized")
 )
+
+// FileChunk is one Telegram document part of a chunked gift.
+type FileChunk struct {
+	Index  int    `json:"index"`
+	FileID string `json:"file_id"`
+	Size   int64  `json:"size"`
+	Name   string `json:"name,omitempty"`
+}
 
 // User is a registered account that can own gifts and maintain a profile.
 type User struct {
@@ -28,9 +36,9 @@ type User struct {
 	CreatedAt    time.Time `constellation:"default:CURRENT_TIMESTAMP"`
 }
 
-func (User) TableName() string { return "anesidora_users" }
+func (User) TableName() string { return "tbl_users" }
 
-// File is a "gift": metadata in the database, bytes in the Telegram vault.
+// File is a "gift": metadata in Postgres, bytes in Telegram (chunked).
 type File struct {
 	ID           int64      `constellation:"pk,auto"`
 	UserID       *int64     `constellation:"null,index"`
@@ -38,7 +46,7 @@ type File struct {
 	Name         string     `constellation:"varchar(255),not null"`
 	OriginalName string     `constellation:"varchar(255),not null"`
 	Description  string     `constellation:"text"`
-	TelegramID   string     `constellation:"text,not null"`
+	FileChunk    string     `constellation:"type:jsonb,not null"` // JSON array of FileChunk
 	PublicURL    string     `constellation:"varchar(32),unique,not null,index"`
 	PasswordHash *string    `constellation:"text,null"`
 	ExpiresAt    *time.Time `constellation:"null"`
@@ -48,7 +56,7 @@ type File struct {
 	CreatedAt    time.Time  `constellation:"default:CURRENT_TIMESTAMP"`
 }
 
-func (File) TableName() string { return "anesidora_files" }
+func (File) TableName() string { return "tbl_files" }
 
 // Session keeps authenticated browser sessions server-side.
 type Session struct {
@@ -58,7 +66,7 @@ type Session struct {
 	CreatedAt time.Time `constellation:"default:CURRENT_TIMESTAMP"`
 }
 
-func (Session) TableName() string { return "anesidora_sessions" }
+func (Session) TableName() string { return "tbl_sessions" }
 
 // PublicFile is the safe, JSON-friendly projection of a gift.
 type PublicFile struct {
@@ -74,6 +82,7 @@ type PublicFile struct {
 	Downloads    int64      `json:"downloads"`
 	SizeBytes    int64      `json:"size_bytes"`
 	MimeType     string     `json:"mime_type"`
+	ChunkCount   int        `json:"chunk_count"`
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
@@ -86,19 +95,26 @@ type UserInfo struct {
 }
 
 func (u User) Info() UserInfo {
-	return UserInfo{
-		ID:          u.ID,
-		Username:    u.Username,
-		DisplayName: u.DisplayName,
-		CreatedAt:   u.CreatedAt,
-	}
+	return UserInfo{ID: u.ID, Username: u.Username, DisplayName: u.DisplayName, CreatedAt: u.CreatedAt}
 }
 
 func (f File) Expired() bool {
 	return f.ExpiresAt != nil && !f.ExpiresAt.After(time.Now())
 }
 
+func (f File) Chunks() ([]FileChunk, error) {
+	if strings.TrimSpace(f.FileChunk) == "" {
+		return nil, nil
+	}
+	var chunks []FileChunk
+	if err := json.Unmarshal([]byte(f.FileChunk), &chunks); err != nil {
+		return nil, fmt.Errorf("decode file chunks: %w", err)
+	}
+	return chunks, nil
+}
+
 func (f File) Public() PublicFile {
+	chunks, _ := f.Chunks()
 	return PublicFile{
 		ID:           f.ID,
 		File:         f.Name,
@@ -112,6 +128,7 @@ func (f File) Public() PublicFile {
 		Downloads:    f.Downloads,
 		SizeBytes:    f.SizeBytes,
 		MimeType:     f.MimeType,
+		ChunkCount:   len(chunks),
 		CreatedAt:    f.CreatedAt,
 	}
 }
@@ -121,50 +138,23 @@ type Store struct {
 	*db.DB
 }
 
-// Open connects to the configured database and ensures the Anesidora tables exist.
-// SetDatabase is also called so `constellation migrate` targets the same database.
+// Open connects to the configured database.
+// SetDatabase is called so `constellation migrate` targets the same database.
 func Open(dsn string) (*Store, error) {
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("database is not configured: set PGS_URL")
 	}
+
 	constellation.SetDatabase(dsn)
 	conn, err := db.Open()
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	s := &Store{DB: conn}
-	if err := s.ensureSchema(); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("ensure schema: %w", err)
-	}
-	return s, nil
-}
-
-func (s *Store) ensureSchema() error {
-	for _, model := range []any{User{}, File{}, Session{}} {
-		parsed, err := schema.ParseStruct(model)
-		if err != nil {
-			return err
-		}
-		statements, err := schema.CreateStatements(parsed, s.Dialect)
-		if err != nil {
-			return err
-		}
-		for _, stmt := range statements {
-			if _, err := s.Exec(stmt); err != nil {
-				return fmt.Errorf("%s: %w", parsed.Table, err)
-			}
-		}
-	}
-	return nil
+	return &Store{DB: conn}, nil
 }
 
 func (s *Store) CreateUser(username, displayName, passwordHash string) (User, error) {
-	user := User{
-		Username:     username,
-		DisplayName:  displayName,
-		PasswordHash: passwordHash,
-	}
+	user := User{Username: username, DisplayName: displayName, PasswordHash: passwordHash}
 	err := db.Insert(s.DB, &user)
 	return user, err
 }
@@ -178,11 +168,7 @@ func (s *Store) UserByID(id int64) (User, error) {
 }
 
 func (s *Store) CreateSession(token string, userID int64, expiresAt time.Time) error {
-	return db.Insert(s.DB, &Session{
-		Token:     token,
-		UserID:    userID,
-		ExpiresAt: expiresAt,
-	})
+	return db.Insert(s.DB, &Session{Token: token, UserID: userID, ExpiresAt: expiresAt})
 }
 
 func (s *Store) SessionUser(token string) (User, error) {
@@ -248,12 +234,11 @@ func (s *Store) PublicFiles(limit int, order string) ([]File, error) {
 
 func (s *Store) SearchFiles(query string, limit int) ([]File, error) {
 	pattern := "%" + escapeLike(query) + "%"
-	operator := "LIKE"
-	if s.Dialect == schema.Postgres {
-		operator = "ILIKE"
+	op := "LIKE"
+	if s.Dialect == "postgres" {
+		op = "ILIKE"
 	}
-	clause := fmt.Sprintf("%s AND (name %s ? ESCAPE '\\' OR description %s ? ESCAPE '\\' OR original_name %s ? ESCAPE '\\')",
-		visibleClause, operator, operator, operator)
+	clause := fmt.Sprintf("%s AND (name %s ? ESCAPE '\\' OR description %s ? ESCAPE '\\' OR original_name %s ? ESCAPE '\\')", visibleClause, op, op, op)
 	return db.Select[File](s.DB).
 		Where(clause, pattern, pattern, pattern).
 		OrderBy("downloads DESC, created_at DESC").
@@ -277,12 +262,12 @@ func (s *Store) FilesByUser(userID int64, includeProtected bool) ([]File, error)
 }
 
 func (s *Store) IncrementDownload(id int64) error {
-	_, err := s.Exec("UPDATE anesidora_files SET downloads = downloads + 1 WHERE id = ?", id)
+	_, err := s.Exec("UPDATE tbl_files SET downloads = downloads + 1 WHERE id = ?", id)
 	return err
 }
 
 func (s *Store) DeleteFile(id, userID int64) error {
-	result, err := s.Exec("DELETE FROM anesidora_files WHERE id = ? AND user_id = ?", id, userID)
+	result, err := s.Exec("DELETE FROM tbl_files WHERE id = ? AND user_id = ?", id, userID)
 	if err != nil {
 		return err
 	}
