@@ -27,11 +27,13 @@ CREATE TABLE tbl_files (
     size_bytes BIGINT NOT NULL DEFAULT 0,
     mime_type VARCHAR(120) NOT NULL DEFAULT 'application/octet-stream',
     downloads BIGINT NOT NULL DEFAULT 0,
+    is_public BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_tbl_files_public_url ON tbl_files (public_url);
 CREATE INDEX IF NOT EXISTS idx_tbl_files_user_id ON tbl_files (user_id);
+CREATE INDEX IF NOT EXISTS idx_tbl_files_is_public ON tbl_files (is_public);
 CREATE INDEX IF NOT EXISTS idx_tbl_files_created_at ON tbl_files (created_at DESC);
 
 CREATE TABLE tbl_sessions (

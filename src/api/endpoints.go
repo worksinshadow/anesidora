@@ -24,6 +24,7 @@ func Endpoints(a *app.App) []constellation.Endpoint {
 		{Path: "/api/file/{id}/download", Method: constellation.GET, Handler: constellation.HandlerSetup{Api: apiDownload(a)}},
 		{Path: "/api/file/{id}/delete", Method: constellation.POST, Handler: constellation.HandlerSetup{Api: apiDeleteFile(a)}},
 		{Path: "/api/file/{id}", Method: constellation.DELETE, Handler: constellation.HandlerSetup{Api: apiDeleteFile(a)}},
+		{Path: "/api/file/{id}/edit", Method: constellation.POST, Handler: constellation.HandlerSetup{Api: apiEditFile(a)}},
 		{Path: "/api/upload", Method: constellation.POST, Handler: constellation.HandlerSetup{Api: apiUpload(a)}},
 		{Path: "/api/register", Method: constellation.POST, Handler: constellation.HandlerSetup{Api: apiRegister(a)}},
 		{Path: "/api/login", Method: constellation.POST, Handler: constellation.HandlerSetup{Api: apiLogin(a)}},

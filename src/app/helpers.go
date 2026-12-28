@@ -25,32 +25,49 @@ func PublicID() (string, error) {
 	return string(out), nil
 }
 
-// ExpirationFromPreset converts a UI preset into an absolute expiry time.
+// ExpirationFromPreset converts a UI preset or custom datetime into an absolute expiry time.
 // An empty or lifetime preset returns nil (never expires).
-func ExpirationFromPreset(preset string, customHours int) (*time.Time, error) {
+func ExpirationFromPreset(preset string, customHours int, customDatetime string) (*time.Time, error) {
 	now := time.Now().UTC()
-	var d time.Duration
 	switch strings.TrimSpace(preset) {
 	case "", "0", "lifetime":
 		return nil, nil
 	case "1h":
-		d = time.Hour
+		exp := now.Add(time.Hour)
+		return &exp, nil
 	case "24h":
-		d = 24 * time.Hour
+		exp := now.Add(24 * time.Hour)
+		return &exp, nil
 	case "7d":
-		d = 7 * 24 * time.Hour
+		exp := now.Add(7 * 24 * time.Hour)
+		return &exp, nil
 	case "30d":
-		d = 30 * 24 * time.Hour
+		exp := now.Add(30 * 24 * time.Hour)
+		return &exp, nil
 	case "custom":
-		if customHours < 1 || customHours > 8760 {
-			return nil, errors.New("custom expiration must be between 1 and 8760 hours")
+		if customDatetime != "" {
+			// Parse standard datetime-local format "2006-01-02T15:04"
+			t, err := time.ParseInLocation("2006-01-02T15:04", customDatetime, time.Local)
+			if err != nil {
+				t, err = time.Parse(time.RFC3339, customDatetime)
+			}
+			if err != nil {
+				return nil, errors.New("invalid custom date and time format")
+			}
+			utc := t.UTC()
+			if utc.Before(now.Add(5 * time.Minute)) {
+				return nil, errors.New("custom expiration must be at least 5 minutes in the future")
+			}
+			return &utc, nil
 		}
-		d = time.Duration(customHours) * time.Hour
+		if customHours < 1 || customHours > 8760 {
+			return nil, errors.New("custom expiration must be at least 5 minutes in the future")
+		}
+		exp := now.Add(time.Duration(customHours) * time.Hour)
+		return &exp, nil
 	default:
 		return nil, errors.New("unknown expiration option")
 	}
-	exp := now.Add(d)
-	return &exp, nil
 }
 
 // SafeRedirect returns the first local relative path from candidates, or fallback.

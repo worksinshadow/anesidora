@@ -259,7 +259,13 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 	if raw := (*http.Request)(r).FormValue("custom_hours"); raw != "" {
 		_, _ = fmt.Sscanf(raw, "%d", &customHours)
 	}
-	expiresAt, err := app.ExpirationFromPreset((*http.Request)(r).FormValue("expiration"), customHours)
+	customDatetime := strings.TrimSpace((*http.Request)(r).FormValue("custom_datetime"))
+	expiresAt, err := app.ExpirationFromPreset((*http.Request)(r).FormValue("expiration"), customHours, customDatetime)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	isPublic, err := parseVisibility((*http.Request)(r).FormValue("visibility"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -300,6 +306,7 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 		ExpiresAt:    expiresAt,
 		SizeBytes:    header.Size,
 		MimeType:     header.Header.Get("Content-Type"),
+		IsPublic:     isPublic,
 	}
 	_ = saveFileRecord(a, r, w, record)
 }
@@ -511,6 +518,110 @@ func apiDeleteFile(a *app.App) constellation.HandlerApi {
 	}
 }
 
+func apiEditFile(a *app.App) constellation.HandlerApi {
+	return func(r *constellation.Request, w constellation.Response) {
+		user, ok := auth.CurrentUser(r, a.DB)
+		if !ok {
+			if wantsJSON(r) || (*http.Request)(r).Header.Get("Sec-Fetch-Mode") != "navigate" {
+				writeError(w, http.StatusUnauthorized, "please sign in first")
+				return
+			}
+			http.Redirect(w, (*http.Request)(r), "/login?next="+(*http.Request)(r).URL.Path, http.StatusSeeOther)
+			return
+		}
+		id := strings.TrimSpace(pathValue(r, "id"))
+		f, err := a.DB.FileByPublicURL(id)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
+				writeError(w, http.StatusNotFound, "gift not found")
+				return
+			}
+			log.Printf("edit lookup %s: %v", id, err)
+			writeError(w, http.StatusInternalServerError, "could not load gift")
+			return
+		}
+		if f.UserID == nil || *f.UserID != user.ID {
+			writeError(w, http.StatusForbidden, "you do not own this gift")
+			return
+		}
+
+		payload, err := decodeFormOrJSON(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+
+		name := asString(payload["name"])
+		if name == "" {
+			writeError(w, http.StatusBadRequest, "title is required")
+			return
+		}
+		if len(name) > 255 {
+			writeError(w, http.StatusBadRequest, "title is too long")
+			return
+		}
+
+		description := asString(payload["description"])
+		if len(description) > 2000 {
+			writeError(w, http.StatusBadRequest, "description must be at most 2000 characters")
+			return
+		}
+
+		isPublic, err := parseVisibility(asString(payload["visibility"]))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		var passwordHash *string
+		if password := asString(payload["password"]); password != "" {
+			if len(password) < 4 || len(password) > 128 {
+				writeError(w, http.StatusBadRequest, "password must be between 4 and 128 characters")
+				return
+			}
+			hash, err := auth.HashPassword(password)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "could not protect gift")
+				return
+			}
+			passwordHash = &hash
+		} else {
+			passwordHash = f.PasswordHash
+		}
+
+		var expiresAt *time.Time
+		if exp := asString(payload["expiration"]); exp != "" {
+			customHours := asInt(payload["custom_hours"])
+			customDatetime := asString(payload["custom_datetime"])
+			expiresAt, err = app.ExpirationFromPreset(exp, customHours, customDatetime)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		} else {
+			expiresAt = f.ExpiresAt
+		}
+
+		f.Name = name
+		f.Description = description
+		f.IsPublic = isPublic
+		f.PasswordHash = passwordHash
+		f.ExpiresAt = expiresAt
+
+		if err := a.DB.UpdateFile(f); err != nil {
+			log.Printf("update file %s (db id %d): %v", id, f.ID, err)
+			writeError(w, http.StatusInternalServerError, "could not save changes")
+			return
+		}
+
+		if wantsJSON(r) {
+			writeJSON(w, http.StatusOK, map[string]any{"success": true, "redirect": "/gift/" + id})
+			return
+		}
+		http.Redirect(w, (*http.Request)(r), "/gift/"+id, http.StatusSeeOther)
+	}
+}
+
 func lookupGift(a *app.App, r *constellation.Request, w constellation.Response) (store.File, bool) {
 	id := strings.TrimSpace(pathValue(r, "id"))
 	f, err := a.DB.FileByPublicURL(id)
@@ -541,6 +652,17 @@ func isUniqueViolation(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "unique constraint") || strings.Contains(msg, "duplicate key")
+}
+
+func parseVisibility(value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "public":
+		return true, nil
+	case "private", "unlisted", "link", "link-only":
+		return false, nil
+	default:
+		return false, errors.New("visibility must be public or private")
+	}
 }
 
 func mimeTypeByExt(ext string) string {

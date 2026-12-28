@@ -51,16 +51,26 @@ func uploadPage(a *app.App) constellation.HandlerWeb {
 							}}),
 						}}),
 						elements.Div(constellation.WebComponent{Class: "field", Attributes: attrs("id", "custom-hours-field", "hidden", ""), Children: []any{
-							elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "custom_hours"), Text: "Hours until expiry (1–8760)"}),
-							elements.Input(constellation.WebComponent{Class: "field-input", Attributes: attrs("id", "custom_hours", "name", "custom_hours", "type", "number", "min", "1", "max", "8760", "placeholder", "48")}),
+							elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "custom_datetime"), Text: "Date & time until expiry"}),
+							elements.Input(constellation.WebComponent{Class: "field-input", Attributes: attrs("id", "custom_datetime", "name", "custom_datetime", "type", "datetime-local", "min", "5m", "step", "60")}),
+							elements.Small(constellation.WebComponent{Text: "Minimum 5 minutes from now"}),
 						}}),
 						elements.Div(constellation.WebComponent{Class: "field", Children: []any{
 							elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "description"), Text: "A note for the recipient"}),
 							elements.Textarea(constellation.WebComponent{Class: "field-input", Attributes: attrs("id", "description", "name", "description", "rows", "3", "maxlength", "2000", "placeholder", "What is inside, and why are you sharing it?")}),
 						}}),
-						elements.Div(constellation.WebComponent{Class: "field", Children: []any{
-							elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "password"), Children: []any{"Password ", elements.Span(constellation.WebComponent{Class: "field-optional", Text: "optional"})}}),
-							elements.Input(constellation.WebComponent{Class: "field-input", Attributes: attrs("id", "password", "name", "password", "type", "password", "minlength", "4", "maxlength", "128", "placeholder", "Seal this gift")}),
+						elements.Div(constellation.WebComponent{Class: "field-grid", Children: []any{
+							elements.Div(constellation.WebComponent{Class: "field", Children: []any{
+								elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "visibility"), Text: "Visibility"}),
+								elements.Select(constellation.WebComponent{Class: "field-input", Attributes: attrs("id", "visibility", "name", "visibility"), Children: []any{
+									elements.Option(constellation.WebComponent{Attributes: attrs("value", "public", "selected", ""), Text: "Public — shown in Discover & search"}),
+									elements.Option(constellation.WebComponent{Attributes: attrs("value", "private"), Text: "Private — link only, not listed"}),
+								}}),
+							}}),
+							elements.Div(constellation.WebComponent{Class: "field", Children: []any{
+								elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "password"), Children: []any{"Password ", elements.Span(constellation.WebComponent{Class: "field-optional", Text: "optional"})}}),
+								elements.Input(constellation.WebComponent{Class: "field-input", Attributes: attrs("id", "password", "name", "password", "type", "password", "minlength", "4", "maxlength", "128", "placeholder", "Seal this gift")}),
+							}}),
 						}}),
 						elements.Div(constellation.WebComponent{Class: "progress", Attributes: attrs("id", "progress-container", "hidden", ""), Children: []any{
 							elements.Div(constellation.WebComponent{Class: "progress-label", Children: []any{
@@ -86,8 +96,8 @@ func uploadPage(a *app.App) constellation.HandlerWeb {
 						}}),
 					}}),
 					elements.Div(constellation.WebComponent{Class: "paper-card aside-card aside-note", Children: []any{
-						elements.Span(constellation.WebComponent{Class: "stamp stamp-open", Text: "Private by default"}),
-						elements.P(constellation.WebComponent{Text: "Protected and expired gifts never appear in Discover or search results."}),
+						elements.Span(constellation.WebComponent{Class: "stamp stamp-open", Text: "You choose who finds it"}),
+						elements.P(constellation.WebComponent{Text: "Public gifts appear in Discover and search. Private gifts stay off listings but anyone with the direct link can still open them. Passwords and expirations add extra protection."}),
 					}}),
 				}}),
 			}}),

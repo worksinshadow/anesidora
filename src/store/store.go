@@ -53,6 +53,7 @@ type File struct {
 	SizeBytes    int64      `constellation:"default:0"`
 	MimeType     string     `constellation:"varchar(120)"`
 	Downloads    int64      `constellation:"default:0"`
+	IsPublic     bool       `constellation:"default:true"`
 	CreatedAt    time.Time  `constellation:"default:CURRENT_TIMESTAMP"`
 }
 
@@ -78,6 +79,7 @@ type PublicFile struct {
 	Uploader     string     `json:"uploader"`
 	UserID       *int64     `json:"user_id"`
 	Secured      bool       `json:"secured"`
+	IsPublic     bool       `json:"is_public"`
 	Expiration   *time.Time `json:"expiration"`
 	Downloads    int64      `json:"downloads"`
 	SizeBytes    int64      `json:"size_bytes"`
@@ -124,6 +126,7 @@ func (f File) Public() PublicFile {
 		Uploader:     f.UploaderName,
 		UserID:       f.UserID,
 		Secured:      f.PasswordHash != nil && *f.PasswordHash != "",
+		IsPublic:     f.IsPublic,
 		Expiration:   f.ExpiresAt,
 		Downloads:    f.Downloads,
 		SizeBytes:    f.SizeBytes,
@@ -218,8 +221,8 @@ func (s *Store) FileByID(id int64) (File, error) {
 	return f, err
 }
 
-// visibleClause restricts queries to public, unexpired gifts.
-const visibleClause = "password_hash IS NULL AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)"
+// visibleClause restricts queries to public, unexpired gifts that are publicly listed.
+const visibleClause = "is_public = TRUE AND password_hash IS NULL AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)"
 
 func (s *Store) PublicFiles(limit int, order string) ([]File, error) {
 	if order != "downloads" {
@@ -253,11 +256,13 @@ func escapeLike(value string) string {
 	return value
 }
 
-func (s *Store) FilesByUser(userID int64, includeProtected bool) ([]File, error) {
+func (s *Store) FilesByUser(userID int64, isOwner bool) ([]File, error) {
 	q := db.Select[File](s.DB).Where("user_id = ?", userID).OrderBy("created_at DESC, id DESC")
-	if !includeProtected {
-		q = q.Where("(password_hash IS NULL OR password_hash = '') AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)")
+	if !isOwner {
+		// Non-owners only see public, unexpired files
+		q = q.Where("is_public = TRUE AND password_hash IS NULL AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)")
 	}
+	// Owners see all their files (including private, password-protected, and expired)
 	return q.All()
 }
 
@@ -265,6 +270,28 @@ func (s *Store) IncrementDownload(id int64) error {
 	query := "UPDATE tbl_files SET downloads = downloads + 1 WHERE id = " + db.Placeholder(s.Dialect, 1)
 	_, err := s.Exec(query, id)
 	return err
+}
+
+func (s *Store) UpdateFile(f File) error {
+	result, err := db.Update[File](s.DB).
+		Set("name", f.Name).
+		Set("description", f.Description).
+		Set("password_hash", f.PasswordHash).
+		Set("expires_at", f.ExpiresAt).
+		Set("is_public", f.IsPublic).
+		Where("id = ? AND user_id = ?", f.ID, f.UserID).
+		Exec()
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) DeleteFile(id, userID int64) error {

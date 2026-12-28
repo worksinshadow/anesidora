@@ -26,22 +26,24 @@ import (
 const telegramUploadTimeout = 10 * time.Minute
 
 type uploadSession struct {
-	ID          string            `json:"id"`
-	UserID      int64             `json:"user_id"`
-	UserName    string            `json:"user_name"`
-	Name        string            `json:"name"`
-	Original    string            `json:"original_name"`
-	Description string            `json:"description"`
-	Password    string            `json:"password"`
-	Expiration  string            `json:"expiration"`
-	CustomHours int               `json:"custom_hours"`
-	MimeType    string            `json:"mime_type"`
-	TotalSize   int64             `json:"total_size"`
-	TotalChunks int               `json:"total_chunks"`
-	Chunks      []store.FileChunk `json:"chunks"`
-	CreatedAt   time.Time         `json:"created_at"`
-	Dir         string            `json:"-"`
-	mu          sync.Mutex        `json:"-"`
+	ID             string            `json:"id"`
+	UserID         int64             `json:"user_id"`
+	UserName       string            `json:"user_name"`
+	Name           string            `json:"name"`
+	Original       string            `json:"original_name"`
+	Description    string            `json:"description"`
+	Password       string            `json:"password"`
+	Expiration     string            `json:"expiration"`
+	CustomHours    int               `json:"custom_hours"`
+	CustomDatetime string            `json:"custom_datetime"`
+	Visibility     string            `json:"visibility"`
+	MimeType       string            `json:"mime_type"`
+	TotalSize      int64             `json:"total_size"`
+	TotalChunks    int               `json:"total_chunks"`
+	Chunks         []store.FileChunk `json:"chunks"`
+	CreatedAt      time.Time         `json:"created_at"`
+	Dir            string            `json:"-"`
+	mu             sync.Mutex        `json:"-"`
 }
 
 var (
@@ -256,6 +258,16 @@ func handleChunkedUploadParsed(a *app.App, r *constellation.Request, w constella
 		if raw := req.FormValue("custom_hours"); raw != "" {
 			_, _ = fmt.Sscanf(raw, "%d", &customHours)
 		}
+		customDatetime := strings.TrimSpace(req.FormValue("custom_datetime"))
+		visibility := strings.TrimSpace(req.FormValue("visibility"))
+		if visibility == "" {
+			visibility = "public"
+		}
+		if visibility != "public" && visibility != "private" {
+			_ = os.RemoveAll(dir)
+			writeError(w, http.StatusBadRequest, "visibility must be public or private")
+			return
+		}
 		mimeType := header.Header.Get("Content-Type")
 		if mimeType == "" || mimeType == "application/octet-stream" {
 			mimeType = mimeTypeByExt(filepath.Ext(original))
@@ -264,7 +276,7 @@ func handleChunkedUploadParsed(a *app.App, r *constellation.Request, w constella
 			ID: id, UserID: user.ID, UserName: user.DisplayName,
 			Name: name, Original: original, Description: description,
 			Password: password, Expiration: req.FormValue("expiration"),
-			CustomHours: customHours, MimeType: mimeType,
+			CustomHours: customHours, CustomDatetime: customDatetime, Visibility: visibility, MimeType: mimeType,
 			TotalSize: totalSize, TotalChunks: totalChunks,
 			Chunks: []store.FileChunk{}, CreatedAt: time.Now(), Dir: dir,
 		}
@@ -403,7 +415,7 @@ func finalizeChunkedUpload(a *app.App, r *constellation.Request, w constellation
 		writeError(w, http.StatusBadRequest, "uploaded size does not match file size")
 		return fmt.Errorf("size mismatch reported=%d actual=%d", sess.TotalSize, actualSize)
 	}
-	expiresAt, err := app.ExpirationFromPreset(sess.Expiration, sess.CustomHours)
+	expiresAt, err := app.ExpirationFromPreset(sess.Expiration, sess.CustomHours, sess.CustomDatetime)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return err
@@ -424,6 +436,11 @@ func finalizeChunkedUpload(a *app.App, r *constellation.Request, w constellation
 		passwordHash = &hash
 	}
 
+	isPublic, err := parseVisibility(sess.Visibility)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return err
+	}
 	record := store.File{
 		UserID:       &sess.UserID,
 		UploaderName: sess.UserName,
@@ -435,6 +452,7 @@ func finalizeChunkedUpload(a *app.App, r *constellation.Request, w constellation
 		ExpiresAt:    expiresAt,
 		SizeBytes:    actualSize,
 		MimeType:     sess.MimeType,
+		IsPublic:     isPublic,
 	}
 	return saveFileRecord(a, r, w, record)
 }

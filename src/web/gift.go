@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"anesidora-go/src/app"
+	"anesidora-go/src/auth"
 	"anesidora-go/src/store"
 
 	"github.com/RyannKim327/constellation"
@@ -19,7 +20,11 @@ func giftPage(a *app.App) constellation.HandlerWeb {
 		if err != nil {
 			return notFoundPage(a, r, "This gift could not be found", "The link may be mistyped or the gift was removed.")
 		}
-		if f.Expired() {
+		
+		viewer, signedIn := auth.CurrentUser(r, a.DB)
+		isOwner := signedIn && f.UserID != nil && *f.UserID == viewer.ID
+		
+		if f.Expired() && !isOwner {
 			return notFoundPage(a, r, "This gift has faded", "Its lifetime came to an end, so the link is no longer available.")
 		}
 
@@ -71,7 +76,7 @@ func giftPage(a *app.App) constellation.HandlerWeb {
 
 		body := elements.Section(constellation.WebComponent{Class: "section-narrow", Children: []any{
 			elements.Div(constellation.WebComponent{Class: "paper-card gift-shell", Children: []any{
-				giftDetailsMarkup(f, category, uploader, true),
+				giftDetailsMarkup(f, category, uploader, true, isOwner),
 				giftCtx,
 			}}),
 		}})
@@ -79,7 +84,7 @@ func giftPage(a *app.App) constellation.HandlerWeb {
 	})
 }
 
-func giftDetailsMarkup(f store.File, category string, uploader any, includeHeader bool) string {
+func giftDetailsMarkup(f store.File, category string, uploader any, includeHeader bool, isOwner bool) string {
 	var header string
 	if includeHeader {
 		header = elements.Div(constellation.WebComponent{Class: "gift-head", Children: []any{
@@ -114,6 +119,7 @@ func giftDetailsMarkup(f store.File, category string, uploader any, includeHeade
 		elements.Div(constellation.WebComponent{Class: "gift-actions", Children: []any{
 			elements.Button(constellation.WebComponent{Class: "btn btn-primary", Attributes: attrs("id", "download-btn", "type", "button"), Text: "Download gift"}),
 			elements.Button(constellation.WebComponent{Class: "btn btn-outline", Attributes: attrs("id", "copy-btn", "type", "button"), Text: "Copy link"}),
+			elements.A(constellation.WebComponent{Class: "btn btn-quiet", Attributes: attrs("href", "/gift/"+f.PublicURL+"/edit"), Text: "Edit"}),
 			elements.A(constellation.WebComponent{Class: "btn btn-quiet", Attributes: attrs("href", "/upload"), Text: "Send your own"}),
 		}}),
 		elements.Div(constellation.WebComponent{Class: "alert", Attributes: attrs("id", "gift-action-message", "hidden", "")}),

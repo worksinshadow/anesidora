@@ -54,6 +54,12 @@
 
     expiration.addEventListener('change', () => {
       customHours.hidden = expiration.value !== 'custom';
+      if (expiration.value === 'custom' && customHours.querySelector('input[type="datetime-local"]')) {
+        const now = new Date();
+        now.setMinutes(now.getMinutes() + 15);
+        const iso = now.toISOString().slice(0, 16);
+        customHours.querySelector('input[type="datetime-local"]').value = iso;
+      }
     });
 
     const postChunk = (data, onProgress) => new Promise((resolve, reject) => {
@@ -124,7 +130,8 @@
           data.append('description', ($('description') && $('description').value) || '');
           data.append('password', ($('password') && $('password').value) || '');
           data.append('expiration', ($('expiration') && $('expiration').value) || '');
-          data.append('custom_hours', ($('custom_hours') && $('custom_hours').value) || '');
+          data.append('custom_datetime', ($('custom_datetime') && $('custom_datetime').value) || '');
+          data.append('visibility', ($('visibility') && $('visibility').value) || 'public');
 
           let status = 0;
           let payload = {};
@@ -415,4 +422,52 @@
       }
     });
   });
+
+  /* ---------- Edit gift ---------- */
+  const editForm = $('edit-form');
+  if (editForm) {
+    const expiration = $('expiration');
+    const customHours = $('custom-hours-field');
+    const errors = $('edit-errors');
+    const success = $('edit-success');
+
+    expiration.addEventListener('change', () => {
+      customHours.hidden = expiration.value !== 'custom';
+      if (expiration.value === 'custom' && customHours.querySelector('input[type="datetime-local"]')) {
+        const now = new Date();
+        now.setMinutes(now.getMinutes() + 15);
+        const iso = now.toISOString().slice(0, 16);
+        customHours.querySelector('input[type="datetime-local"]').value = iso;
+      }
+    });
+
+    editForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errors.hidden = true;
+      success.hidden = true;
+
+      const formData = new FormData(editForm);
+      const data = Object.fromEntries(formData.entries());
+
+      try {
+        const response = await fetch(editForm.getAttribute('action'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify(data)
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          errors.textContent = payload.error || 'Could not save changes.';
+          errors.hidden = false;
+          return;
+        }
+        success.textContent = 'Changes saved.';
+        success.hidden = false;
+        setTimeout(() => { location.href = payload.redirect || '/'; }, 700);
+      } catch (_) {
+        errors.textContent = 'A network error occurred.';
+        errors.hidden = false;
+      }
+    });
+  }
 })();
