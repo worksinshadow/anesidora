@@ -114,6 +114,24 @@ By combining a thoughtful visual identity, accessible interactions, and privacy-
 
 ---
 
+## 🎁 Gifts: Files, Notes & Seals
+
+A gift is either a **file** (stored chunked in the Telegram vault) or a **note** (text shared directly, up to 64 KB). Both support custom links (`/gift/my-custom-gift`), expirations, and public/private visibility.
+
+### Sealed notes
+
+When a note is wrapped with a password, its text is encrypted with **AES-256-GCM** before it touches the database:
+
+- The key is derived from the password with **PBKDF2-SHA256** (210,000 iterations, per-note random salt) — the same KDF used for account passwords.
+- The stored form is `aesgcm1$<base64(salt || nonce || ciphertext)>`; open notes stay as raw text.
+- **Everyone** — visitors *and* the owner — must enter the password to read the note. The plaintext never appears in page markup, API listings, or the database before unlocking.
+- The GCM auth tag means a wrong password fails cleanly instead of returning garbage.
+- Removing the password (owner must type the current password) decrypts the note back to raw, readable text; rotating the password re-seals it.
+
+> Note: file gifts keep their original behavior — the password gates the download, and the bytes never live in the database.
+
+---
+
 ### 🛠️ Tech Stack & Versions
 
 - **Language:** Go 1.27.0

@@ -150,17 +150,26 @@ func footer(a *app.App) string {
 }
 
 func giftCard(f store.File) string {
-	category := app.FileCategory(f.OriginalName)
+	category := "note"
+	if !f.IsNote() {
+		category = app.FileCategory(f.OriginalName)
+	}
 	title := f.Name
 	if len(title) > 44 {
 		title = title[:41] + "…"
 	}
+	// Cards never preview note bodies: sealed notes stay sealed and open-note
+	// bodies are read on the gift page itself.
 	description := strings.TrimSpace(f.Description)
 	if len(description) > 110 {
 		description = description[:107] + "…"
 	}
 	if description == "" {
-		description = "No note attached."
+		if f.IsNote() {
+			description = "A shared note."
+		} else {
+			description = "No note attached."
+		}
 	}
 	topChildren := []any{
 		elements.Span(constellation.WebComponent{Class: "file-emblem emblem-" + category, Attributes: attrs("aria-hidden", "true"), Text: categoryGlyph(category)}),
@@ -193,6 +202,8 @@ func giftCard(f store.File) string {
 
 func categoryGlyph(category string) string {
 	switch category {
+	case "note":
+		return "✎"
 	case "image":
 		return "◧"
 	case "video":

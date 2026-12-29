@@ -106,21 +106,28 @@ func apiUnlockFile(a *app.App) constellation.HandlerApi {
 		if !ok {
 			return
 		}
-		if f.PasswordHash == nil || *f.PasswordHash == "" {
-			writeJSON(w, http.StatusOK, decorate(a, []store.File{f})[0])
-			return
+		password := ""
+		if f.Sealed() {
+			payload, err := decodeFormOrJSON(r)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid request body")
+				return
+			}
+			password = asString(payload["password"])
+			if !auth.VerifyPassword(password, *f.PasswordHash) {
+				writeError(w, http.StatusUnauthorized, "invalid password")
+				return
+			}
 		}
-		payload, err := decodeFormOrJSON(r)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid request body")
-			return
+		item := decorate(a, []store.File{f})[0]
+		// The note body is only attached after the password check above passed:
+		// DecryptNote is a no-op for open notes and fails for a wrong password.
+		if f.IsNote() {
+			if body, err := app.DecryptNote(f.NoteBody, password); err == nil {
+				item.NoteBody = body
+			}
 		}
-		password := asString(payload["password"])
-		if !auth.VerifyPassword(password, *f.PasswordHash) {
-			writeError(w, http.StatusUnauthorized, "invalid password")
-			return
-		}
-		writeJSON(w, http.StatusOK, decorate(a, []store.File{f})[0])
+		writeJSON(w, http.StatusOK, item)
 	})
 }
 
@@ -270,6 +277,16 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	customLink, err := app.CleanSlug((*http.Request)(r).FormValue("custom_link"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Check before touching Telegram so a taken slug cannot orphan vault files.
+	if customLink != "" && slugTaken(a, customLink) {
+		writeError(w, http.StatusConflict, "that custom link is already taken; pick another or leave it blank for a random link")
+		return
+	}
 
 	// Upload to Telegram in 20MB chunks (Telegram Bot API file limit is 50MB, but we keep margin).
 	chunks, err := uploadChunks(context.Background(), a, original, name, file, header.Size)
@@ -302,13 +319,14 @@ func handleUpload(a *app.App, r *constellation.Request, w constellation.Response
 		OriginalName: original,
 		Description:  description,
 		FileChunk:    string(chunkJSON),
+		Kind:         "file",
 		PasswordHash: passwordHash,
 		ExpiresAt:    expiresAt,
 		SizeBytes:    header.Size,
 		MimeType:     header.Header.Get("Content-Type"),
 		IsPublic:     isPublic,
 	}
-	_ = saveFileRecord(a, r, w, record)
+	_ = saveFileRecord(a, r, w, record, customLink)
 }
 
 // uploadChunks splits the source into chunkSize pieces and uploads each to Telegram.
@@ -573,22 +591,6 @@ func apiEditFile(a *app.App) constellation.HandlerApi {
 			return
 		}
 
-		var passwordHash *string
-		if password := asString(payload["password"]); password != "" {
-			if len(password) < 4 || len(password) > 128 {
-				writeError(w, http.StatusBadRequest, "password must be between 4 and 128 characters")
-				return
-			}
-			hash, err := auth.HashPassword(password)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "could not protect gift")
-				return
-			}
-			passwordHash = &hash
-		} else {
-			passwordHash = f.PasswordHash
-		}
-
 		var expiresAt *time.Time
 		if exp := asString(payload["expiration"]); exp != "" {
 			customHours := asInt(payload["custom_hours"])
@@ -602,10 +604,41 @@ func apiEditFile(a *app.App) constellation.HandlerApi {
 			expiresAt = f.ExpiresAt
 		}
 
+		if f.IsNote() {
+			// Sealed notes need the current password for any content or
+			// protection change; open notes store raw text.
+			if err := applyNoteEdits(&f, payload); err != nil {
+				var noteEditErr *noteEditError
+				if errors.As(err, &noteEditErr) {
+					writeError(w, noteEditErr.status, noteEditErr.message)
+					return
+				}
+				log.Printf("note edit %s: %v", id, err)
+				writeError(w, http.StatusInternalServerError, "could not save changes")
+				return
+			}
+		} else {
+			var passwordHash *string
+			if password := asString(payload["password"]); password != "" {
+				if len(password) < 4 || len(password) > 128 {
+					writeError(w, http.StatusBadRequest, "password must be between 4 and 128 characters")
+					return
+				}
+				hash, err := auth.HashPassword(password)
+				if err != nil {
+					writeError(w, http.StatusInternalServerError, "could not protect gift")
+					return
+				}
+				passwordHash = &hash
+			} else {
+				passwordHash = f.PasswordHash
+			}
+			f.PasswordHash = passwordHash
+		}
+
 		f.Name = name
 		f.Description = description
 		f.IsPublic = isPublic
-		f.PasswordHash = passwordHash
 		f.ExpiresAt = expiresAt
 
 		if err := a.DB.UpdateFile(f); err != nil {

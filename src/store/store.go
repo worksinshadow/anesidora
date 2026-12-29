@@ -39,6 +39,9 @@ type User struct {
 func (User) TableName() string { return "tbl_users" }
 
 // File is a "gift": metadata in Postgres, bytes in Telegram (chunked).
+// A gift is either a file (Kind "file", bytes in Telegram chunks) or a text
+// note (Kind "note", content in NoteBody — raw text, or an AES-GCM blob when
+// sealed with a password).
 type File struct {
 	ID           int64      `constellation:"pk,auto"`
 	UserID       *int64     `constellation:"null,index"`
@@ -47,6 +50,8 @@ type File struct {
 	OriginalName string     `constellation:"varchar(255),not null"`
 	Description  string     `constellation:"text"`
 	FileChunk    string     `constellation:"type:jsonb,not null"` // JSON array of FileChunk
+	Kind         string     `constellation:"varchar(16),not null,default:file"`
+	NoteBody     string     `constellation:"text,not null"`
 	PublicURL    string     `constellation:"varchar(32),unique,not null,index"`
 	PasswordHash *string    `constellation:"text,null"`
 	ExpiresAt    *time.Time `constellation:"null"`
@@ -69,12 +74,17 @@ type Session struct {
 
 func (Session) TableName() string { return "tbl_sessions" }
 
-// PublicFile is the safe, JSON-friendly projection of a gift.
+// PublicFile is the safe, JSON-friendly projection of a gift. NoteBody is only
+// ever filled in after a successful password check; listings and locked
+// responses always leave it empty.
 type PublicFile struct {
 	ID           int64      `json:"id"`
 	File         string     `json:"file"`
 	OriginalName string     `json:"original_name"`
 	Description  string     `json:"description"`
+	Kind         string     `json:"kind"`
+	IsNote       bool       `json:"is_note"`
+	NoteBody     string     `json:"note_body,omitempty"`
 	PublicURL    string     `json:"public_url"`
 	Uploader     string     `json:"uploader"`
 	UserID       *int64     `json:"user_id"`
@@ -104,6 +114,12 @@ func (f File) Expired() bool {
 	return f.ExpiresAt != nil && !f.ExpiresAt.After(time.Now())
 }
 
+// IsNote reports whether the gift is a text note rather than a file.
+func (f File) IsNote() bool { return f.Kind == "note" }
+
+// Sealed reports whether the gift currently requires a password.
+func (f File) Sealed() bool { return f.PasswordHash != nil && *f.PasswordHash != "" }
+
 func (f File) Chunks() ([]FileChunk, error) {
 	if strings.TrimSpace(f.FileChunk) == "" {
 		return nil, nil
@@ -122,6 +138,8 @@ func (f File) Public() PublicFile {
 		File:         f.Name,
 		OriginalName: f.OriginalName,
 		Description:  f.Description,
+		Kind:         f.Kind,
+		IsNote:       f.IsNote(),
 		PublicURL:    f.PublicURL,
 		Uploader:     f.UploaderName,
 		UserID:       f.UserID,
@@ -276,6 +294,7 @@ func (s *Store) UpdateFile(f File) error {
 	result, err := db.Update[File](s.DB).
 		Set("name", f.Name).
 		Set("description", f.Description).
+		Set("note_body", f.NoteBody).
 		Set("password_hash", f.PasswordHash).
 		Set("expires_at", f.ExpiresAt).
 		Set("is_public", f.IsPublic).

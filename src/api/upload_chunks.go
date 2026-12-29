@@ -37,6 +37,7 @@ type uploadSession struct {
 	CustomHours    int               `json:"custom_hours"`
 	CustomDatetime string            `json:"custom_datetime"`
 	Visibility     string            `json:"visibility"`
+	CustomLink     string            `json:"custom_link"`
 	MimeType       string            `json:"mime_type"`
 	TotalSize      int64             `json:"total_size"`
 	TotalChunks    int               `json:"total_chunks"`
@@ -268,6 +269,17 @@ func handleChunkedUploadParsed(a *app.App, r *constellation.Request, w constella
 			writeError(w, http.StatusBadRequest, "visibility must be public or private")
 			return
 		}
+		customLink, err := app.CleanSlug(req.FormValue("custom_link"))
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if customLink != "" && slugTaken(a, customLink) {
+			_ = os.RemoveAll(dir)
+			writeError(w, http.StatusConflict, "that custom link is already taken; pick another or leave it blank for a random link")
+			return
+		}
 		mimeType := header.Header.Get("Content-Type")
 		if mimeType == "" || mimeType == "application/octet-stream" {
 			mimeType = mimeTypeByExt(filepath.Ext(original))
@@ -277,7 +289,8 @@ func handleChunkedUploadParsed(a *app.App, r *constellation.Request, w constella
 			Name: name, Original: original, Description: description,
 			Password: password, Expiration: req.FormValue("expiration"),
 			CustomHours: customHours, CustomDatetime: customDatetime, Visibility: visibility, MimeType: mimeType,
-			TotalSize: totalSize, TotalChunks: totalChunks,
+			CustomLink: customLink,
+			TotalSize:  totalSize, TotalChunks: totalChunks,
 			Chunks: []store.FileChunk{}, CreatedAt: time.Now(), Dir: dir,
 		}
 		if err := saveManifest(sess); err != nil {
@@ -448,17 +461,48 @@ func finalizeChunkedUpload(a *app.App, r *constellation.Request, w constellation
 		OriginalName: sess.Original,
 		Description:  sess.Description,
 		FileChunk:    string(chunkJSON),
+		Kind:         "file",
 		PasswordHash: passwordHash,
 		ExpiresAt:    expiresAt,
 		SizeBytes:    actualSize,
 		MimeType:     sess.MimeType,
 		IsPublic:     isPublic,
 	}
-	return saveFileRecord(a, r, w, record)
+	return saveFileRecord(a, r, w, record, sess.CustomLink)
 }
 
-// saveFileRecord allocates a share link and persists gift metadata.
-func saveFileRecord(a *app.App, r *constellation.Request, w constellation.Response, record store.File) error {
+// slugTaken reports whether a custom link is already in use. DB errors are
+// logged and treated as "free": the unique index at insert time stays the
+// final source of truth.
+func slugTaken(a *app.App, slug string) bool {
+	_, err := a.DB.FileByPublicURL(slug)
+	if err == nil {
+		return true
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		log.Printf("check slug %s: %v", slug, err)
+	}
+	return false
+}
+
+// saveFileRecord allocates a share link and persists gift metadata. A non-empty
+// customSlug is used as-is (a taken slug fails with 409); an empty one falls
+// back to a randomly generated, unguessable id.
+func saveFileRecord(a *app.App, r *constellation.Request, w constellation.Response, record store.File, customSlug string) error {
+	if customSlug != "" {
+		record.PublicURL = customSlug
+		if _, err := a.DB.CreateFile(record); err != nil {
+			if isUniqueViolation(err) {
+				writeError(w, http.StatusConflict, "that custom link is already taken; pick another or leave it blank for a random link")
+				return err
+			}
+			log.Printf("create file record: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not save gift metadata")
+			return err
+		}
+		respondGiftSaved(r, w, customSlug, record)
+		return nil
+	}
 	for attempt := 0; attempt < 5; attempt++ {
 		publicID, err := app.PublicID()
 		if err != nil {
@@ -468,14 +512,7 @@ func saveFileRecord(a *app.App, r *constellation.Request, w constellation.Respon
 		record.PublicURL = publicID
 		_, err = a.DB.CreateFile(record)
 		if err == nil {
-			redirect := "/gift/" + publicID
-			redirectOrJSON(r, w, redirect, map[string]any{
-				"success":  true,
-				"message":  "Your gift is wrapped and ready to share.",
-				"redirect": redirect,
-				"id":       publicID,
-				"file":     record.Public(),
-			})
+			respondGiftSaved(r, w, publicID, record)
 			return nil
 		}
 		if !isUniqueViolation(err) {
@@ -487,4 +524,15 @@ func saveFileRecord(a *app.App, r *constellation.Request, w constellation.Respon
 	err := errors.New("could not allocate a share link")
 	writeError(w, http.StatusInternalServerError, err.Error())
 	return err
+}
+
+func respondGiftSaved(r *constellation.Request, w constellation.Response, publicID string, record store.File) {
+	redirect := "/gift/" + publicID
+	redirectOrJSON(r, w, redirect, map[string]any{
+		"success":  true,
+		"message":  "Your gift is wrapped and ready to share.",
+		"redirect": redirect,
+		"id":       publicID,
+		"file":     record.Public(),
+	})
 }

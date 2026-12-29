@@ -5,12 +5,34 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
 )
 
 const publicAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+// slugPattern allows letters, numbers, dashes and underscores, provided the
+// first and last characters are alphanumeric (total length 3–32).
+var slugPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{1,30}[a-zA-Z0-9]$`)
+
+// CleanSlug normalizes a user-chosen gift link. It lowercases the value and
+// requires 3–32 URL-safe characters. An empty input returns ("", nil),
+// meaning "allocate a random PublicID instead".
+func CleanSlug(raw string) (string, error) {
+	slug := strings.ToLower(strings.TrimSpace(raw))
+	if slug == "" {
+		return "", nil
+	}
+	if len(slug) > 32 {
+		return "", errors.New("custom link must be at most 32 characters")
+	}
+	if !slugPattern.MatchString(slug) {
+		return "", errors.New("custom link must be 3–32 characters using letters, numbers, dashes and underscores, starting and ending with a letter or number")
+	}
+	return slug, nil
+}
 
 // PublicID generates a short, URL-safe, unguessable gift identifier.
 func PublicID() (string, error) {

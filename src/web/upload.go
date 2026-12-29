@@ -27,11 +27,23 @@ func uploadPage(a *app.App) constellation.HandlerWeb {
 					elements.Div(constellation.WebComponent{Class: "alert alert-error", Attributes: attrs("id", "upload-errors", "hidden", "")}),
 					elements.Div(constellation.WebComponent{Class: "alert alert-success", Attributes: attrs("id", "upload-success", "hidden", "")}),
 					elements.Form(constellation.WebComponent{Attributes: attrs("id", "upload-form", "action", "/api/upload", "method", "post", "enctype", "multipart/form-data", "autocomplete", "off", "data-max-upload", fmt.Sprintf("%d", a.Cfg.MaxUpload)), Children: []any{
+						elements.Div(constellation.WebComponent{Class: "field", Children: []any{
+							elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "gift-kind"), Text: "What are you sharing?"}),
+							elements.Select(constellation.WebComponent{Class: "field-input", Attributes: attrs("id", "gift-kind", "name", "gift_kind"), Children: []any{
+								elements.Option(constellation.WebComponent{Attributes: attrs("value", "file", "selected", ""), Text: "A file — upload it and share a link"}),
+								elements.Option(constellation.WebComponent{Attributes: attrs("value", "note", ""), Text: "A note — share text directly"}),
+							}}),
+						}}),
 						elements.Label(constellation.WebComponent{Class: "drop-zone", Attributes: attrs("id", "drop-zone", "for", "file-input"), Children: []any{
 							elements.Input(constellation.WebComponent{Attributes: attrs("type", "file", "id", "file-input", "name", "file", "required", "")}),
 							elements.Span(constellation.WebComponent{Class: "drop-icon", Attributes: attrs("aria-hidden", "true"), Text: "✦"}),
 							elements.Strong(constellation.WebComponent{Attributes: attrs("id", "file-name-display"), Text: "Drop a file here, or click to browse"}),
 							elements.Small(constellation.WebComponent{Attributes: attrs("id", "file-size-display"), Text: "Maximum " + app.FormatBytes(a.Cfg.MaxUpload) + " · stored in the Telegram vault"}),
+						}}),
+						elements.Div(constellation.WebComponent{Class: "field", Attributes: attrs("id", "note-field", "hidden", ""), Children: []any{
+							elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "note"), Children: []any{"Your note ", elements.Span(constellation.WebComponent{Class: "field-req", Text: "*"})}}),
+							elements.Textarea(constellation.WebComponent{Class: "field-input note-input", Attributes: attrs("id", "note", "name", "note", "rows", "10", "maxlength", "65536", "placeholder", "Write your note here… It can be sealed with a password below.")}),
+							elements.Small(constellation.WebComponent{Text: "Up to 64 KB · sealed notes are AES-GCM encrypted before they touch the database"}),
 						}}),
 						elements.Div(constellation.WebComponent{Class: "field-grid", Children: []any{
 							elements.Div(constellation.WebComponent{Class: "field", Children: []any{
@@ -54,6 +66,11 @@ func uploadPage(a *app.App) constellation.HandlerWeb {
 							elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "custom_datetime"), Text: "Date & time until expiry"}),
 							elements.Input(constellation.WebComponent{Class: "field-input", Attributes: attrs("id", "custom_datetime", "name", "custom_datetime", "type", "datetime-local", "min", "5m", "step", "60")}),
 							elements.Small(constellation.WebComponent{Text: "Minimum 5 minutes from now"}),
+						}}),
+						elements.Div(constellation.WebComponent{Class: "field", Children: []any{
+							elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "custom_link"), Children: []any{"Custom link ", elements.Span(constellation.WebComponent{Class: "field-optional", Text: "optional"})}}),
+							elements.Input(constellation.WebComponent{Class: "field-input", Attributes: attrs("id", "custom_link", "name", "custom_link", "type", "text", "minlength", "3", "maxlength", "32", "autocomplete", "off", "spellcheck", "false", "placeholder", "my-custom-gift")}),
+							elements.Small(constellation.WebComponent{Attributes: attrs("id", "custom-link-preview"), Text: "Leave blank for a random link · 3–32 characters: letters, numbers, dashes, underscores"}),
 						}}),
 						elements.Div(constellation.WebComponent{Class: "field", Children: []any{
 							elements.Label(constellation.WebComponent{Class: "field-label", Attributes: attrs("for", "description"), Text: "A note for the recipient"}),

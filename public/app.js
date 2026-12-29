@@ -62,6 +62,95 @@
       }
     });
 
+    const customLink = $('custom_link');
+    const customLinkPreview = $('custom-link-preview');
+    const CUSTOM_LINK_RE = /^[a-z0-9][a-z0-9_-]{1,30}[a-z0-9]$/;
+    if (customLink && customLinkPreview) {
+      const defaultHint = customLinkPreview.textContent;
+      customLink.addEventListener('input', () => {
+        const slug = customLink.value.trim().toLowerCase();
+        customLinkPreview.textContent = slug
+          ? `Your link: /gift/${slug}${CUSTOM_LINK_RE.test(slug) ? '' : ' (invalid)'}`
+          : defaultHint;
+      });
+    }
+
+    /* File vs note mode */
+    const giftKind = $('gift-kind');
+    const noteField = $('note-field');
+    const noteInput = $('note');
+    const applyGiftKind = () => {
+      const isNote = !!giftKind && giftKind.value === 'note';
+      dropZone.hidden = isNote;
+      if (noteField) noteField.hidden = !isNote;
+      if (fileInput) {
+        if (isNote) {
+          fileInput.disabled = true;
+          fileInput.removeAttribute('required');
+        } else {
+          fileInput.disabled = false;
+          fileInput.setAttribute('required', '');
+        }
+      }
+    };
+    if (giftKind) {
+      giftKind.addEventListener('change', applyGiftKind);
+      applyGiftKind();
+    }
+
+    const submitNote = async (linkValue) => {
+      const title = ($('name') && $('name').value.trim()) || '';
+      if (!title) {
+        showError('Please give your note a title.');
+        return;
+      }
+      const noteValue = noteInput ? noteInput.value : '';
+      if (!noteValue.trim()) {
+        showError('Write something to share.');
+        return;
+      }
+      if (noteValue.length > 65536) {
+        showError('Note is too large (64 KB maximum).');
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Wrapping…';
+      progressWrap.hidden = false;
+      progressBar.style.width = '60%';
+      progressPercent.textContent = '…';
+      try {
+        const response = await fetch('/api/note', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify({
+            name: title,
+            note: noteValue,
+            description: ($('description') && $('description').value) || '',
+            password: ($('password') && $('password').value) || '',
+            expiration: ($('expiration') && $('expiration').value) || '',
+            custom_datetime: ($('custom_datetime') && $('custom_datetime').value) || '',
+            visibility: ($('visibility') && $('visibility').value) || 'public',
+            custom_link: linkValue || '',
+          }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.success) {
+          showError(payload.error || 'Could not create your note. Please try again.');
+          return;
+        }
+        progressBar.style.width = '100%';
+        showSuccess(payload.message || 'Your note is ready.');
+        setTimeout(() => { location.href = payload.redirect || '/'; }, 700);
+      } catch (_) {
+        showError('A network error interrupted the upload.');
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Wrap & create link';
+        progressWrap.hidden = true;
+      }
+    };
+
     const postChunk = (data, onProgress) => new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', form.getAttribute('action'));
@@ -84,8 +173,18 @@
       e.preventDefault();
       errors.hidden = true;
       success.hidden = true;
-      if (!fileInput.files.length) {
+      const noteMode = !!giftKind && giftKind.value === 'note';
+      if (!noteMode && !fileInput.files.length) {
         showError('Please choose a file to send.');
+        return;
+      }
+      const linkValue = customLink ? customLink.value.trim().toLowerCase() : '';
+      if (linkValue && !CUSTOM_LINK_RE.test(linkValue)) {
+        showError('Custom link must be 3–32 characters using letters, numbers, dashes and underscores, starting and ending with a letter or number.');
+        return;
+      }
+      if (noteMode) {
+        await submitNote(linkValue);
         return;
       }
       const file = fileInput.files[0];
@@ -132,6 +231,7 @@
           data.append('expiration', ($('expiration') && $('expiration').value) || '');
           data.append('custom_datetime', ($('custom_datetime') && $('custom_datetime').value) || '');
           data.append('visibility', ($('visibility') && $('visibility').value) || 'public');
+          data.append('custom_link', ($('custom_link') && $('custom_link').value.trim().toLowerCase()) || '');
 
           let status = 0;
           let payload = {};
@@ -190,6 +290,7 @@
   if (context) {
     const giftId = context.dataset.giftId;
     let activePassword = '';
+    let activeNoteText = context.dataset.note || '';
 
     const showMessage = (text, isError) => {
       const box = $('gift-action-message');
@@ -207,6 +308,9 @@
     };
 
     const buildDetails = (data) => {
+      if (data.is_note || data.kind === 'note') {
+        return buildNoteDetails(data);
+      }
       const category = (data.category || 'other').toLowerCase();
       const container = document.createElement('div');
 
@@ -259,8 +363,68 @@
       return container;
     };
 
+    // buildNoteDetails renders a freshly unsealed note gift. The decrypted
+    // text lives only in this page session (activeNoteText), never in markup
+    // served before the password check.
+    const buildNoteDetails = (data) => {
+      activeNoteText = data.note_body || '';
+      const container = document.createElement('div');
+
+      const head = el('div', 'gift-head');
+      const emblem = el('span', 'file-emblem emblem-large emblem-note', glyph('note'));
+      emblem.setAttribute('aria-hidden', 'true');
+      const headText = el('div', 'gift-head-text');
+      headText.append(
+        el('span', 'eyebrow', 'Shared note'),
+        el('h1', 'gift-title-large', data.file || data.original_name || 'Note')
+      );
+      head.append(emblem, headText);
+
+      const body = el('div', 'gift-detail-body');
+      const noteContent = el('div', 'note-content');
+      noteContent.append(
+        el('span', 'eyebrow', 'The note'),
+        el('div', 'note-text', activeNoteText)
+      );
+      const noteBox = el('div', 'gift-note-box');
+      const byLine = el('p', 'gift-by', `Shared by ${data.uploader || 'Anonymous'}`);
+      if (data.description && data.description.trim()) {
+        noteBox.append(el('p', 'gift-note-lead', data.description.trim()));
+      }
+      noteBox.append(byLine);
+      const facts = el('div', 'gift-facts');
+      [
+        ['Expires', data.expiration ? new Date(data.expiration).toLocaleString() + ' (' + timeLeft(data.expiration) + ')' : 'Never'],
+        ['Shared on', data.created_at ? new Date(data.created_at).toLocaleString() : '—'],
+        ['Status', 'Unsealed']
+      ].forEach(([label, value]) => {
+        const row = el('div');
+        row.append(el('span', '', label), el('strong', '', value));
+        facts.append(row);
+      });
+      const actions = el('div', 'gift-actions');
+      const copyNoteBtn = el('button', 'btn btn-primary', 'Copy note');
+      copyNoteBtn.id = 'copy-note-btn';
+      copyNoteBtn.type = 'button';
+      const copyBtn = el('button', 'btn btn-outline', 'Copy link');
+      copyBtn.id = 'copy-btn';
+      copyBtn.type = 'button';
+      const editBtn = el('a', 'btn btn-quiet', 'Edit');
+      editBtn.href = `/gift/${encodeURIComponent(giftId)}/edit`;
+      const ownBtn = el('a', 'btn btn-quiet', 'Send your own');
+      ownBtn.href = '/upload';
+      actions.append(copyNoteBtn, copyBtn, editBtn, ownBtn);
+      const message = el('div', 'alert');
+      message.id = 'gift-action-message';
+      message.hidden = true;
+
+      body.append(noteContent, noteBox, facts, actions, message);
+      container.append(head, body);
+      return container;
+    };
+
     const glyph = (category) => ({
-      image: '◧', video: '▶', audio: '♪', archive: '▣',
+      note: '✎', image: '◧', video: '▶', audio: '♪', archive: '▣',
       document: '▤', code: '⌘', other: '◇'
     }[category] || '◇');
 
@@ -275,6 +439,7 @@
     const bindGiftButtons = () => {
       const downloadBtn = $('download-btn');
       const copyBtn = $('copy-btn');
+      const copyNoteBtn = $('copy-note-btn');
       if (copyBtn) {
         copyBtn.addEventListener('click', async () => {
           try {
@@ -282,6 +447,21 @@
             showMessage('Link copied to your clipboard.', false);
           } catch (_) {
             showMessage('Copy failed — use your browser address bar instead.', true);
+          }
+        });
+      }
+      if (copyNoteBtn) {
+        copyNoteBtn.addEventListener('click', async () => {
+          const text = activeNoteText || context.dataset.note || '';
+          if (!text) {
+            showMessage('Nothing to copy yet.', true);
+            return;
+          }
+          try {
+            await navigator.clipboard.writeText(text);
+            showMessage('Note copied to your clipboard.', false);
+          } catch (_) {
+            showMessage('Copy failed — select the text manually instead.', true);
           }
         });
       }
@@ -329,6 +509,7 @@
         const errorBox = $('unlock-error');
         const password = $('unlock-password').value;
         const submit = unlockForm.querySelector('button');
+        const submitLabel = submit.textContent;
         submit.disabled = true;
         submit.textContent = 'Opening…';
         try {
@@ -354,7 +535,7 @@
           errorBox.hidden = false;
         } finally {
           submit.disabled = false;
-          submit.textContent = 'Open gift';
+          submit.textContent = submitLabel;
         }
       });
     } else {
@@ -430,6 +611,13 @@
     const customHours = $('custom-hours-field');
     const errors = $('edit-errors');
     const success = $('edit-success');
+    const isNote = editForm.dataset.kind === 'note';
+    const isSealed = editForm.dataset.sealed === 'true';
+    const giftId = editForm.dataset.giftId || '';
+    // Sealed notes start hidden: the textarea is disabled and empty, and the
+    // plaintext only exists in this session after a successful unlock.
+    let noteRevealed = false;
+    let revealedPassword = '';
 
     expiration.addEventListener('change', () => {
       customHours.hidden = expiration.value !== 'custom';
@@ -441,13 +629,87 @@
       }
     });
 
+    const revealBtn = $('reveal-note-btn');
+    if (revealBtn) {
+      revealBtn.addEventListener('click', async () => {
+        const errorBox = $('note-reveal-error');
+        const password = $('current_password') ? $('current_password').value : '';
+        if (!password) {
+          errorBox.textContent = 'Enter the password first.';
+          errorBox.hidden = false;
+          return;
+        }
+        revealBtn.disabled = true;
+        try {
+          const response = await fetch(`/api/file/${encodeURIComponent(giftId)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ password })
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            errorBox.textContent = data.error || 'Invalid password';
+            errorBox.hidden = false;
+            return;
+          }
+          errorBox.hidden = true;
+          noteRevealed = true;
+          revealedPassword = password;
+          const noteArea = $('note');
+          if (noteArea) {
+            noteArea.disabled = false;
+            noteArea.value = data.note_body || '';
+          }
+          const hint = $('note-state-hint');
+          if (hint) hint.textContent = 'Unlocked · saved changes are re-sealed with the password.';
+        } catch (_) {
+          errorBox.textContent = 'A network error occurred.';
+          errorBox.hidden = false;
+        } finally {
+          revealBtn.disabled = false;
+        }
+      });
+    }
+
+    const buildNotePayload = () => {
+      const val = (id) => {
+        const node = $(id);
+        return node ? node.value : '';
+      };
+      const data = {
+        name: val('name'),
+        description: val('description'),
+        visibility: val('visibility'),
+        expiration: val('expiration'),
+        custom_datetime: val('custom_datetime'),
+      };
+      const noteArea = $('note');
+      const currentPw = $('current_password') ? $('current_password').value : '';
+      const newPw = val('new_password');
+      const remove = $('remove_password') ? $('remove_password').checked : false;
+      if (isSealed) {
+        // Only send the note text once it has actually been revealed, so a
+        // metadata-only save never touches the sealed body.
+        if (noteRevealed && noteArea) data.note = noteArea.value;
+        if (noteRevealed) data.current_password = revealedPassword;
+        else if (currentPw) data.current_password = currentPw;
+        if (newPw) data.new_password = newPw;
+        if (remove) data.remove_password = true;
+      } else {
+        if (noteArea) data.note = noteArea.value;
+        if (newPw) data.new_password = newPw;
+      }
+      return data;
+    };
+
     editForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       errors.hidden = true;
       success.hidden = true;
 
-      const formData = new FormData(editForm);
-      const data = Object.fromEntries(formData.entries());
+      const data = isNote
+        ? buildNotePayload()
+        : Object.fromEntries(new FormData(editForm).entries());
 
       try {
         const response = await fetch(editForm.getAttribute('action'), {
